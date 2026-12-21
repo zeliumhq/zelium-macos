@@ -163,10 +163,13 @@ step_disk() {
   { sudo mdutil -a -i off || true; } 2>&1 | tee -a "$log"
   say "Spotlight off in $(($(date +%s) - t0)) s" | tee -a "$log"
 
-  # Every Xcode but the one the xcode step selected, all at once: each is many small files.
+  # Every Xcode but the one the xcode step selected, only when free space is below 120 GiB:
+  # deleting 6 Xcode bundles takes ~7-9 min and is unnecessary when the runner starts with 130+ GiB.
   t0=$(date +%s)
   if [[ -z $keep ]]; then
     say "no Xcode was selected: keeping them all" | tee -a "$log"
+  elif ((before >= 120)); then
+    say "$before GiB already free (>= 120 GiB): skipping Xcode deletion" | tee -a "$log"
   else
     for app in /Applications/Xcode*.app; do
       if [[ -L $app ]]; then
@@ -179,7 +182,7 @@ step_disk() {
     done
     wait
   fi
-  say "Xcodes deleted in $(($(date +%s) - t0)) s, $(free_gib) GiB free" | tee -a "$log"
+  say "Xcodes step done in $(($(date +%s) - t0)) s, $(free_gib) GiB free" | tee -a "$log"
   fact cleanup-xcodes "$(($(date +%s) - t0)) s"
 
   t0=$(date +%s)
@@ -215,9 +218,23 @@ step_disk() {
 
 step_tools() {
   local log=$out/tools.txt gnubin
-  brew install --overwrite coreutils gpatch zstd 2>&1 | tee "$log"
+  # Avoid upgrading preinstalled formulae (e.g. zstd, openssl, cmake) from source on Intel macOS
+  # where Homebrew no longer ships bottles: install only missing tools.
+  local need=()
+  command -v gpatch >/dev/null 2>&1 || need+=(gpatch)
+  command -v zstd >/dev/null 2>&1 || need+=(zstd)
+  if ((${#need[@]} > 0)); then
+    HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 \
+      brew install --overwrite "${need[@]}" 2>&1 | tee "$log"
+  else
+    echo "gpatch and zstd already installed" | tee "$log"
+  fi
   gnubin=$(brew --prefix gpatch)/libexec/gnubin
   [[ -x $gnubin/patch ]] || { echo "error: no GNU patch in $gnubin" >&2; return 1; }
+  # helium-macos scripts call greadlink -f; macOS' built-in /usr/bin/readlink supports -f.
+  if ! command -v greadlink >/dev/null 2>&1; then
+    ln -sf /usr/bin/readlink "$gnubin/greadlink"
+  fi
   # GNU patch before macOS' own for every later step: Helium's and zelium's patches expect it.
   [[ -z ${GITHUB_PATH:-} ]] || echo "$gnubin" >> "$GITHUB_PATH"
   "$gnubin/patch" --version | head -n 1 | tee -a "$log"
