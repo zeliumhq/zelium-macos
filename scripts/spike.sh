@@ -10,9 +10,11 @@
 #
 #   scripts/spike.sh STEP
 #
-#   probe    the runner: macOS, hardware, disk, Xcodes, the submodules' Helium
+#   ref      checks out SPIKE_ZELIUM_REF (a branch, tag or full commit of zelium) in zelium
+#   probe    the runner: macOS, hardware, disk, Xcodes, the submodules' Helium, zelium's commit
 #   xcode    the Xcode helium-macos builds with, and its Metal toolchain
-#   disk     deletes the other Xcodes, Android and the simulators; fails under SPIKE_MIN_FREE_GIB
+#   disk     deletes the simulators, then the other Xcodes and Android while space is short;
+#            fails under SPIKE_MIN_FREE_GIB
 #   tools    Homebrew's coreutils, GNU patch and zstd; Helium's Python modules
 #   proxy    zelium's reapi-trust-proxy tests, on macOS
 #   helium   Chromium's sources with Helium's patches, as helium-macos prepares them
@@ -20,7 +22,7 @@
 #   finish   Helium's domain substitution, translations, version and resources, zelium's logo
 #   gn       args.gn and gn gen
 #   graph    the build graph: steps, compiles, the app's link edges
-#   compile  the objects of the sources zelium patches or adds, until the deadline
+#   compile  the objects chrome needs of the sources zelium patches or adds, until the deadline
 #   summary  summary.md of everything above
 #
 # Written for the bash 3.2 that macOS ships: no associative arrays, mapfile or ${var,,}.
@@ -37,6 +39,8 @@ helium=$platform/helium-chromium
 zelium=$root/zelium
 outdir=out/Default
 temp=${RUNNER_TEMP:-$root/build}
+# The graph step's siso query graph, kept for the compile step.
+graph=$temp/siso-graph.jsonl
 export SPIKE_OUT=$out PYTHONUNBUFFERED=1
 mkdir -p "$out"
 
@@ -77,8 +81,26 @@ need_tree() {
   [[ -d $src/chrome && -f $src/BUILD.gn ]] || { echo "error: no prepared tree in $src" >&2; return 1; }
 }
 
+step_ref() {
+  local ref=${SPIKE_ZELIUM_REF:-} log=$out/zelium-ref.log name='^[A-Za-z0-9][A-Za-z0-9._/-]*$'
+  [[ -n $ref ]] || { echo "error: SPIKE_ZELIUM_REF is empty" >&2; return 1; }
+  # A branch, a tag or a full commit: nothing git could take for an option or a range.
+  if [[ ! $ref =~ $name || $ref == *..* || $ref == *//* || $ref == */ || $ref == *.lock ]]; then
+    echo "error: not a branch, tag or commit of zelium: $ref" >&2
+    return 1
+  fi
+  fact zelium-ref "$ref, instead of the pinned $(git -C "$root" ls-tree HEAD zelium | awk '{print $3}')"
+  {
+    git -C "$zelium" fetch --no-tags --depth=1 origin -- "$ref"
+    git -C "$zelium" checkout --detach FETCH_HEAD
+    # Its helium-linux, at the helium-chromium that commit's patches are written against.
+    git -C "$zelium" submodule update --init --recursive --depth=1
+    git -C "$zelium" log -1 --format='%H %cs %s'
+  } 2>&1 | tee "$log"
+}
+
 step_probe() {
-  local mac linux
+  local mac linux commit
   # Each command may fail without stopping the step: this is a record of what is there.
   {
     echo "# Runner"
@@ -102,12 +124,17 @@ step_probe() {
     echo
     echo "# Submodules"
     git -C "$root" submodule status --recursive || true
+    echo
+    echo "# zelium${SPIKE_ZELIUM_REF:+ at $SPIKE_ZELIUM_REF}"
+    git -C "$zelium" log -1 --format='%H %cs %s' || true
   } 2>&1 | tee "$out/probe.txt"
 
   fact macos "$(sw_vers -productVersion) ($(sw_vers -buildVersion))"
   fact runner-image "${ImageOS:-?} ${ImageVersion:-?}"
   fact hardware "$(sysctl -n hw.model), $(sysctl -n hw.ncpu) CPUs, $(( $(sysctl -n hw.memsize) / 1073741824 )) GiB RAM"
   fact disk-free-at-start "$(free_gib) GiB"
+  commit=$(git -C "$zelium" rev-parse HEAD)
+  fact zelium "$commit${SPIKE_ZELIUM_REF:+ ($SPIKE_ZELIUM_REF)}"
 
   # zelium's patches are written against the helium-chromium of its helium-linux submodule;
   # helium-macos has to be on the same one.
@@ -154,8 +181,11 @@ step_xcode() {
 }
 
 step_disk() {
-  local log=$out/disk.txt keep=${SPIKE_XCODE:-} before after t0 app real
+  local log=$out/disk.txt keep=${SPIKE_XCODE:-} before after t0 app real free
   local min=${SPIKE_MIN_FREE_GIB:-100}
+  # What is deleted while less than this is free: the Xcodes take ~7-9 min, Android ~1.5 min for
+  # ~14 GiB, the simulators (deleted first, always) ~15 s for ~90 GiB.
+  local xcodes_below=120 android_below=180
   before=$(free_gib)
   { echo "# Before: $before GiB free"; df -h /System/Volumes/Data; } | tee "$log"
 
@@ -163,13 +193,22 @@ step_disk() {
   { sudo mdutil -a -i off || true; } 2>&1 | tee -a "$log"
   say "Spotlight off in $(($(date +%s) - t0)) s" | tee -a "$log"
 
-  # Every Xcode but the one the xcode step selected, only when free space is below 120 GiB:
-  # deleting 6 Xcode bundles takes ~7-9 min and is unnecessary when the runner starts with 130+ GiB.
   t0=$(date +%s)
+  {
+    xcrun simctl runtime list || true
+    xcrun simctl runtime delete all || sudo xcrun simctl runtime delete all || true
+    xcrun simctl delete all || true
+    xcrun simctl runtime list || true
+  } 2>&1 | tee -a "$log"
+  say "simulators deleted in $(($(date +%s) - t0)) s, $(free_gib) GiB free" | tee -a "$log"
+  fact cleanup-simulators "$(($(date +%s) - t0)) s, $before -> $(free_gib) GiB free"
+
+  # Every Xcode but the one the xcode step selected.
+  t0=$(date +%s) free=$(free_gib)
   if [[ -z $keep ]]; then
     say "no Xcode was selected: keeping them all" | tee -a "$log"
-  elif ((before >= 120)); then
-    say "$before GiB already free (>= 120 GiB): skipping Xcode deletion" | tee -a "$log"
+  elif ((free >= xcodes_below)); then
+    say "$free GiB free (>= $xcodes_below GiB): keeping the other Xcodes" | tee -a "$log"
   else
     for app in /Applications/Xcode*.app; do
       if [[ -L $app ]]; then
@@ -183,22 +222,18 @@ step_disk() {
     wait
   fi
   say "Xcodes step done in $(($(date +%s) - t0)) s, $(free_gib) GiB free" | tee -a "$log"
-  fact cleanup-xcodes "$(($(date +%s) - t0)) s"
+  fact cleanup-xcodes "$(($(date +%s) - t0)) s, $free -> $(free_gib) GiB free"
 
-  t0=$(date +%s)
-  if [[ -n ${ANDROID_HOME:-} && -d $ANDROID_HOME ]]; then
+  t0=$(date +%s) free=$(free_gib)
+  if [[ -z ${ANDROID_HOME:-} || ! -d $ANDROID_HOME ]]; then
+    say "no Android SDK" | tee -a "$log"
+  elif ((free >= android_below)); then
+    say "$free GiB free (>= $android_below GiB): keeping the Android SDK" | tee -a "$log"
+  else
     sudo rm -rf "$ANDROID_HOME"
+    say "Android deleted in $(($(date +%s) - t0)) s, $(free_gib) GiB free" | tee -a "$log"
   fi
-  say "Android deleted in $(($(date +%s) - t0)) s, $(free_gib) GiB free" | tee -a "$log"
-
-  t0=$(date +%s)
-  {
-    xcrun simctl runtime list || true
-    xcrun simctl runtime delete all || sudo xcrun simctl runtime delete all || true
-    xcrun simctl delete all || true
-    xcrun simctl runtime list || true
-  } 2>&1 | tee -a "$log"
-  say "simulators deleted in $(($(date +%s) - t0)) s, $(free_gib) GiB free" | tee -a "$log"
+  fact cleanup-android "$(($(date +%s) - t0)) s, $free -> $(free_gib) GiB free"
 
   after=$(free_gib)
   {
@@ -321,14 +356,20 @@ step_zelium() {
 }
 
 step_finish() {
-  local log=$out/tree-finish.log failed=0
+  local log=$out/tree-finish.log failed=0 i18n usage option
   need_tree
   # Helium's domain substitution, but not its name substitution: zelium names the browser where
   # grit writes a string out, as zelium-windows does (its zelium_windows/strings.py says why).
   part finish/domain-substitution "$log" python3 "$helium/utils/domain_substitution.py" apply \
     -r "$helium/domain_regex.list" -f "$helium/domain_substitution.list" "$src" || failed=1
-  # Helium's translations and zelium's, written by zelium's apply_i18n.py.
-  part finish/translations "$log" python3 "$zelium/scripts/apply_i18n.py" --tree "$src" --quiet || failed=1
+  # Helium's translations and zelium's, written by zelium's apply_i18n.py. It reads Helium's from
+  # zelium's helium-linux/helium-chromium (the probe step checks it is helium-macos' commit), or,
+  # in a zelium whose apply_i18n.py takes --helium, from helium-macos' helium-chromium.
+  i18n=(python3 "$zelium/scripts/apply_i18n.py" --tree "$src" --quiet)
+  usage=$(python3 "$zelium/scripts/apply_i18n.py" --help 2>&1 || true)
+  option='--helium([^-_[:alnum:]]|$)'
+  [[ ! $usage =~ $option ]] || i18n+=(--helium "$helium")
+  part finish/translations "$log" "${i18n[@]}" || failed=1
   part finish/version "$log" python3 "$helium/utils/helium_version.py" \
     --tree "$helium" --platform-tree "$platform" --chromium-tree "$src" || failed=1
   # helium-macos' helium_resources.
@@ -405,7 +446,7 @@ step_gn() {
 }
 
 step_graph() {
-  local siso=$src/third_party/siso/cipd/siso graph=$temp/siso-graph.jsonl rc=0 version
+  local siso=$src/third_party/siso/cipd/siso rc=0 version
   [[ -f $src/$outdir/build.ninja ]] || { echo "error: no build.ninja" >&2; return 1; }
   cd "$src"
   {
@@ -423,11 +464,11 @@ step_graph() {
     zstd -q -T0 -10 -f "$graph" -o "$out/siso-graph.jsonl.zst" || true
   else
     rc=1
+    rm -f "$graph"
     record graph/siso-query FAIL 0 "see siso-query.log"
     python3 "$root/scripts/spike.py" graph --out-dir "$src/$outdir" \
       --report "$out/ninja-graph.txt" --links "$out/link-edges.txt" || true
   fi
-  rm -f "$graph"
   cp "$src/$outdir/toolchain.ninja" "$out/toolchain.ninja.txt" 2>/dev/null || true
   return "$rc"
 }
@@ -435,8 +476,15 @@ step_graph() {
 step_compile() {
   local objs=$temp/touched.objs start=${SPIKE_JOB_START:-$(date +%s)} deadline rc=0
   [[ -f $src/$outdir/build.ninja ]] || { echo "error: no build.ninja" >&2; return 1; }
+  # The graph step's siso query graph: only the objects chrome needs are compiled, as the others
+  # (tests, tools) need files Helium prunes. Unpacked again from its log copy if it is gone.
+  if [[ ! -s $graph && -s $out/siso-graph.jsonl.zst ]]; then
+    zstd -q -d -f "$out/siso-graph.jsonl.zst" -o "$graph"
+  fi
+  [[ -s $graph ]] || { echo "error: no siso query graph from the graph step" >&2; return 1; }
   python3 "$root/scripts/spike.py" touched --zelium "$zelium" --out-dir "$src/$outdir" \
-    --objs "$objs" --report "$out/touched-objects.txt"
+    --graph "$graph" --root chrome --objs "$objs" --report "$out/touched-objects.txt"
+  rm -f "$graph"
   cp "$objs" "$out/touched.objs"
 
   # Stop the compile early enough that the summary and the upload still fit in the job.
@@ -484,7 +532,7 @@ case ${1:-} in
     declare -F "$2" > /dev/null || { echo "spike.sh: no step $2" >&2; exit 2; }
     "$2"
     ;;
-  probe | xcode | disk | tools | proxy | helium | zelium | finish | gn | graph | compile) main "$1" ;;
+  ref | probe | xcode | disk | tools | proxy | helium | zelium | finish | gn | graph | compile) main "$1" ;;
   summary) step_summary ;;
   *)
     sed -n 's/^#   //p' "$0" >&2

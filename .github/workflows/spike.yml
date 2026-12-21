@@ -2,12 +2,14 @@
 #
 # The runner's disk after cleanup, Helium's Xcode and its Metal toolchain, zelium's
 # reapi-trust-proxy tests on macOS, Helium's macOS sources with every zelium patch (each PASS or
-# FAIL), gn gen, the build graph's link edges, and the compile of the objects zelium's sources make.
+# FAIL), gn gen, the build graph's link edges, and the compile of the objects zelium's sources make
+# for chrome.
 # A step that fails leaves the later ones whatever they can still do, and the logs (spike-out/)
 # are always uploaded as the artifact spike-a-logs. scripts/spike.sh says what each step does.
+# zelium-ref tests another commit of zelium than the one this repository pins.
 name: Spike A
 run-name: >-
-  Spike A on ${{ inputs.runner }} (${{ inputs.arch }}${{ inputs.compile-zelium && ', compiling zelium' || '' }})
+  Spike A on ${{ inputs.runner }} (${{ inputs.arch }}${{ inputs.compile-zelium && ', compiling zelium' || '' }}${{ inputs.zelium-ref && format(', zelium {0}', inputs.zelium-ref) || '' }})
 
 on:
   workflow_dispatch:
@@ -26,6 +28,10 @@ on:
         description: Compile the objects of the sources zelium patches or adds
         type: boolean
         default: true
+      zelium-ref:
+        description: zelium branch, tag or full commit to test instead of the pinned one
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -48,6 +54,7 @@ jobs:
       SPIKE_MARGIN_MINUTES: '20'
       SPIKE_MIN_FREE_GIB: '100'
       SPIKE_JOBS: '3'
+      SPIKE_ZELIUM_REF: ${{ inputs.zelium-ref }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       HOMEBREW_NO_ANALYTICS: '1'
@@ -64,6 +71,14 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
+      # A zelium-ref that can't be checked out stops the run: what follows would test the pinned
+      # zelium instead.
+      - name: Check out zelium at zelium-ref
+        id: ref
+        if: ${{ inputs.zelium-ref != '' }}
+        timeout-minutes: 10
+        run: scripts/spike.sh ref
+
       - name: Probe the runner
         id: probe
         timeout-minutes: 5
@@ -71,19 +86,19 @@ jobs:
 
       - name: Select Helium's Xcode and get the Metal toolchain
         id: xcode
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ref.outcome != 'failure' }}
         timeout-minutes: 20
         run: scripts/spike.sh xcode
 
       - name: Free disk space
         id: disk
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ref.outcome != 'failure' }}
         timeout-minutes: 25
         run: scripts/spike.sh disk
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         id: python
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ref.outcome != 'failure' }}
         with:
           python-version: '3.13'
 
@@ -95,7 +110,7 @@ jobs:
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         id: go
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.ref.outcome != 'failure' }}
         with:
           go-version-file: zelium/tools/reapi-trust-proxy/go.mod
           cache: false

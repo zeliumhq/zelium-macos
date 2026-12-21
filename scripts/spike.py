@@ -11,8 +11,10 @@
         what zelium's scripts/apply_branding.py would write into SRC, writing nothing
     spike.py graph --out-dir OUT [--graph JSONL] --report FILE --links FILE
         the build graph: steps by rule, compiles, roots, and the link edges of the app
-    spike.py touched --zelium DIR --out-dir OUT --objs FILE --report FILE
-        the objects of the sources zelium's patches touch and its chromium/ directory adds
+    spike.py touched --zelium DIR --out-dir OUT --graph JSONL [--root TARGET]... --objs FILE
+                     --report FILE
+        the objects of the sources zelium's patches touch and its chromium/ directory adds that
+        TARGET (chrome) needs; the others, of tests and tools, are listed as left out
     spike.py run --deadline EPOCH --log FILE [--args-file FILE] -- COMMAND...
         runs COMMAND with its output in FILE too, and stops its process group at EPOCH
     spike.py errors --log FILE --report FILE
@@ -375,41 +377,68 @@ def report_ninja(out, report, links):
                 report.write(clip(line, 600) + '\n')
 
 
-def read_graph(path, report):
-    """The siso graph's part of the graph report"""
-    rules = collections.Counter()
-    heads = collections.Counter()
-    samples = collections.defaultdict(list)
-    # output -> index of its step; per step (is a compile, its inputs)
-    index, entries = {}, []
-    bad = compiles = 0
+def graph_steps(path):
+    """The steps of a siso query graph, one JSON object a line: None for a line that is not one"""
     with open(path, encoding='utf-8', errors='replace') as file:
         for line in file:
             if not line.strip():
                 continue
             try:
-                step = json.loads(line)
+                yield json.loads(line)
             except ValueError:
-                bad += 1
-                continue
-            rule = step.get('rule', '')
-            command = step.get('command') or ''
-            head = command.split(' ', 1)[0]
-            rules[rule] += 1
-            heads[(rule, head)] += 1
-            is_compile = bool(COMPILE_RULE.fullmatch(rule)) and 'clang' in head
-            compiles += is_compile
-            if (is_compile or LINK_RULE.fullmatch(rule)) and len(samples[rule]) < 2:
-                samples[rule].append(command[:700])
-            deps = tuple(
-                sys.intern(name) for key in ('inputs', 'implicit_inputs', 'order_only_inputs')
-                for name in (step.get(key) or ()))
-            entries.append((is_compile, deps))
-            for output in [step.get('output', '')] + list(step.get('extra_outputs') or ()):
-                if output:
-                    index[sys.intern(output)] = len(entries) - 1
+                yield None
 
-    total = len(entries)
+
+def add_step(step, index, deps):
+    """Adds a graph step's inputs to deps and its outputs to index (output -> the step)"""
+    deps.append(tuple(
+        sys.intern(name) for key in ('inputs', 'implicit_inputs', 'order_only_inputs')
+        for name in (step.get(key) or ())))
+    for output in [step.get('output', '')] + list(step.get('extra_outputs') or ()):
+        if output:
+            index[sys.intern(output)] = len(deps) - 1
+
+
+def needed_steps(index, deps, roots):
+    """The steps that building roots runs: every step an output of which they need"""
+    seen, needed, stack = set(), set(), list(roots)
+    while stack:
+        node = stack.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        step = index.get(node)
+        if step is not None and step not in needed:
+            needed.add(step)
+            stack.extend(dep for dep in deps[step] if dep not in seen)
+    return needed
+
+
+def read_graph(path, report):
+    """The siso graph's part of the graph report"""
+    rules = collections.Counter()
+    heads = collections.Counter()
+    samples = collections.defaultdict(list)
+    # output -> index of its step; per step its inputs, and whether it is a compile
+    index, deps, is_compiles = {}, [], []
+    bad = compiles = 0
+    for step in graph_steps(path):
+        if step is None:
+            bad += 1
+            continue
+        rule = step.get('rule', '')
+        command = step.get('command') or ''
+        head = command.split(' ', 1)[0]
+        rules[rule] += 1
+        heads[(rule, head)] += 1
+        is_compile = bool(COMPILE_RULE.fullmatch(rule)) and 'clang' in head
+        compiles += is_compile
+        if (is_compile or LINK_RULE.fullmatch(rule)) and len(samples[rule]) < 2:
+            samples[rule].append(command[:700])
+        is_compiles.append(is_compile)
+        add_step(step, index, deps)
+
+    total = len(deps)
     report.write('\n## siso query graph\n\n')
     report.write(f'{total} steps ({bad} unreadable lines), {compiles} compiles '
                  '(a compile rule run by clang)\n\nBy rule:\n')
@@ -429,18 +458,9 @@ def read_graph(path, report):
         if missing:
             report.write(f'  {" + ".join(roots)}: no step named {", ".join(missing)}\n')
             continue
-        seen, needed, stack = set(), set(), list(roots)
-        while stack:
-            node = stack.pop()
-            if node in seen:
-                continue
-            seen.add(node)
-            step = index.get(node)
-            if step is not None and step not in needed:
-                needed.add(step)
-                stack.extend(dep for dep in entries[step][1] if dep not in seen)
+        needed = needed_steps(index, deps, roots)
         report.write(f'  {" + ".join(roots)}: {len(needed)} steps, '
-                     f'{sum(1 for step in needed if entries[step][0])} compiles\n')
+                     f'{sum(1 for step in needed if is_compiles[step])} compiles\n')
     fact('graph', f'{total} steps, {compiles} compiles')
 
 
@@ -489,25 +509,52 @@ def cmd_touched(args):
         first = paths[0]
         if first.startswith('../../'):
             objects[first[len('../../'):]].extend(o for o in outputs if o.endswith('.o'))
-    targets, unmatched = [], []
+
+    # Only the objects the roots need: the rest belong to tests, test support and tools, whose
+    # inputs (chrome/test/data and others) Helium's pruning leaves out of the tree.
+    index, deps = {}, []
+    for step in graph_steps(args.graph):
+        if step is not None:
+            add_step(step, index, deps)
+    wanted = args.root or ['chrome']
+    missing = [root for root in wanted if root not in index]
+    if missing:
+        raise SpikeError(f'no step named {", ".join(missing)} in {args.graph}')
+    needed = needed_steps(index, deps, wanted)
+    del deps
+    roots = ' + '.join(wanted)
+
+    targets, left_out, unmatched = [], [], []
     with open(args.report, 'w', encoding='utf-8') as report:
         report.write(f'# {len(sources)} source files that zelium patches or adds, and their '
-                     'objects in the default toolchain\n\n')
+                     f'objects in the default toolchain. Compiled: the objects {roots} needs. '
+                     f'Marked "left out": those it does not (siso query graph).\n\n')
         for source in sources:
             found = sorted(set(objects.get(source, ())))
-            if found:
-                targets.extend(found)
-                report.write(f'{source}\n' + ''.join(f'    {o}\n' for o in found))
-            else:
+            if not found:
                 unmatched.append(source)
+                continue
+            report.write(f'{source}\n')
+            for obj in found:
+                step = index.get(obj)
+                if step is not None and step in needed:
+                    targets.append(obj)
+                    report.write(f'    {obj}\n')
+                else:
+                    why = 'not in the graph' if step is None else f'not needed by {roots}'
+                    left_out.append((obj, source, why))
+                    report.write(f'    {obj}    (left out: {why})\n')
+        report.write(f'\n# {len(left_out)} objects left out, not compiled\n')
+        report.write(''.join(f'{obj}    {source}    ({why})\n' for obj, source, why in left_out))
         report.write(f'\n# {len(unmatched)} with no object in this build (another platform\'s, '
                      'or not built for this target)\n')
         report.write(''.join(f'{source}\n' for source in unmatched))
     targets = sorted(set(targets))
     Path(args.objs).write_text(''.join(f'{t}\n' for t in targets), encoding='utf-8')
     fact('touched', f'{len(sources)} sources, {len(sources) - len(unmatched)} with objects, '
-         f'{len(targets)} objects')
-    print(f'{len(sources)} sources, {len(targets)} objects, {len(unmatched)} without one')
+         f'{len(targets)} objects {roots} needs, {len(left_out)} left out')
+    print(f'{len(sources)} sources, {len(targets)} objects {roots} needs, {len(left_out)} left '
+          f'out, {len(unmatched)} sources without one')
     return 0 if targets else 1
 
 
@@ -711,6 +758,9 @@ def main(argv=None):
     p = commands.add_parser('touched')
     p.add_argument('--zelium', required=True)
     p.add_argument('--out-dir', required=True)
+    p.add_argument('--graph', required=True, help='siso query graph of OUT, as JSON lines')
+    p.add_argument('--root', action='append', help='a target whose objects to compile '
+                   '(again for more); chrome when none is given')
     p.add_argument('--objs', required=True)
     p.add_argument('--report', required=True)
     p.set_defaults(func=cmd_touched)
