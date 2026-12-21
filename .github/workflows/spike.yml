@@ -7,11 +7,16 @@
 # are always uploaded as the artifact spike-a-logs. scripts/spike.sh says what each step does.
 name: Spike A
 run-name: >-
-  Spike A on macos-26 (${{ inputs.arch }}${{ inputs.compile-zelium && ', compiling zelium' || '' }})
+  Spike A on ${{ inputs.runner }} (${{ inputs.arch }}${{ inputs.compile-zelium && ', compiling zelium' || '' }})
 
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: GitHub-hosted macOS runner label
+        type: choice
+        options: [macos-26, macos-26-intel]
+        default: macos-26
       arch:
         description: Target CPU
         type: choice
@@ -31,8 +36,8 @@ defaults:
 
 jobs:
   spike:
-    name: macos-26, ${{ inputs.arch }}
-    runs-on: macos-26
+    name: ${{ inputs.runner }}, ${{ inputs.arch }}
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 350
     env:
       SPIKE_ARCH: ${{ inputs.arch }}
