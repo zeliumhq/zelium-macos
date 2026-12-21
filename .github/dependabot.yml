@@ -1,0 +1,11 @@
+# The actions the workflows use are pinned to commits; this proposes new ones once a week.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      github-actions:
+        patterns:
+          - '*'

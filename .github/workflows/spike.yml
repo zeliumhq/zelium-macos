@@ -1,0 +1,155 @@
+# Spike A: what a GitHub-hosted macos-26 runner gives a Zelium build, measured in one run.
+#
+# The runner's disk after cleanup, Helium's Xcode and its Metal toolchain, zelium's
+# reapi-trust-proxy tests on macOS, Helium's macOS sources with every zelium patch (each PASS or
+# FAIL), gn gen, the build graph's link edges, and the compile of the objects zelium's sources make.
+# A step that fails leaves the later ones whatever they can still do, and the logs (spike-out/)
+# are always uploaded as the artifact spike-a-logs. scripts/spike.sh says what each step does.
+name: Spike A
+run-name: >-
+  Spike A on macos-26 (${{ inputs.arch }}${{ inputs.compile-zelium && ', compiling zelium' || '' }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Target CPU
+        type: choice
+        options: [arm64]
+        default: arm64
+      compile-zelium:
+        description: Compile the objects of the sources zelium patches or adds
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  spike:
+    name: macos-26, ${{ inputs.arch }}
+    runs-on: macos-26
+    timeout-minutes: 350
+    env:
+      SPIKE_ARCH: ${{ inputs.arch }}
+      SPIKE_OUT: ${{ github.workspace }}/spike-out
+      # The compile stops SPIKE_MARGIN_MINUTES before the job's limit, so that the summary and
+      # the upload always fit.
+      SPIKE_JOB_MINUTES: '350'
+      SPIKE_MARGIN_MINUTES: '20'
+      SPIKE_MIN_FREE_GIB: '100'
+      SPIKE_JOBS: '3'
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - name: Note the job's start
+        run: echo "SPIKE_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      # zelium (with its helium-linux, for Helium's translations) and helium-macos (with its
+      # helium-chromium) at the commits this repository pins.
+      - name: Check out zelium-macos, zelium and helium-macos
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Probe the runner
+        id: probe
+        timeout-minutes: 5
+        run: scripts/spike.sh probe
+
+      - name: Select Helium's Xcode and get the Metal toolchain
+        id: xcode
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: scripts/spike.sh xcode
+
+      - name: Free disk space
+        id: disk
+        if: ${{ !cancelled() }}
+        timeout-minutes: 25
+        run: scripts/spike.sh disk
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        id: python
+        if: ${{ !cancelled() }}
+        with:
+          python-version: '3.13'
+
+      - name: Install the build tools
+        id: tools
+        if: ${{ !cancelled() && steps.python.outcome == 'success' }}
+        timeout-minutes: 15
+        run: scripts/spike.sh tools
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
+        if: ${{ !cancelled() }}
+        with:
+          go-version-file: zelium/tools/reapi-trust-proxy/go.mod
+          cache: false
+
+      - name: Test reapi-trust-proxy on macOS
+        id: proxy
+        if: ${{ !cancelled() && steps.go.outcome == 'success' }}
+        timeout-minutes: 15
+        run: scripts/spike.sh proxy
+
+      - name: Get Chromium and apply Helium's patches
+        id: helium
+        if: ${{ !cancelled() && steps.disk.outcome == 'success' && steps.tools.outcome == 'success' }}
+        timeout-minutes: 100
+        run: scripts/spike.sh helium
+
+      # The next two run when Helium's tree is there, even if a zelium patch failed: the run
+      # should end with everything it can find out.
+      - name: Apply zelium's patches and files
+        id: zelium
+        if: ${{ !cancelled() && steps.helium.outcome == 'success' }}
+        timeout-minutes: 15
+        run: scripts/spike.sh zelium
+
+      - name: Substitution, translations, version, resources and logo
+        id: finish
+        if: ${{ !cancelled() && steps.helium.outcome == 'success' }}
+        timeout-minutes: 45
+        run: scripts/spike.sh finish
+
+      - name: gn gen
+        id: gn
+        if: ${{ !cancelled() && steps.helium.outcome == 'success' && steps.xcode.outcome == 'success' }}
+        timeout-minutes: 25
+        run: scripts/spike.sh gn
+
+      - name: Inspect the build graph
+        id: graph
+        if: ${{ !cancelled() && steps.gn.outcome == 'success' }}
+        timeout-minutes: 25
+        run: scripts/spike.sh graph
+
+      # Its own deadline (SPIKE_MARGIN_MINUTES) ends it in time; timeout-minutes only backs that up.
+      - name: Compile the objects of zelium's sources
+        id: compile
+        if: ${{ !cancelled() && inputs.compile-zelium && steps.gn.outcome == 'success' }}
+        timeout-minutes: 330
+        run: scripts/spike.sh compile
+
+      - name: Summary
+        if: ${{ always() }}
+        timeout-minutes: 10
+        run: scripts/spike.sh summary
+
+      - name: Upload the logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: spike-a-logs
+          path: spike-out/
+          retention-days: 7
+          if-no-files-found: warn

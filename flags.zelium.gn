@@ -1,0 +1,20 @@
+# GN args of zelium's macOS builds, merged over Helium's flags.gn and helium-macos' flags.macos.gn
+# by zelium's `gn-args` (zelium/ci/zelium_ci): an arg set here replaces Helium's value, and an arg
+# stays where it was first set (`--order first --style compact`, as on Windows).
+#
+# target_cpu and the PGO profile (pgo_data_path, or chrome_pgo_phase=0 when Helium publishes none
+# for this Chromium) are set by scripts/spike.sh.
+
+# Zelium publishes no symbols, as on Windows: no debug info in the objects, and no dSYM bundles,
+# which an official macOS build otherwise makes for every binary with dsymutil.
+symbol_level=0
+blink_symbol_level=0
+v8_symbol_level=0
+enable_dsyms=false
+
+# Clang modules change every compile's inputs and command line; the remote cache keys of zelium's
+# other platforms are made without them (zelium_ci's cache_gn_args on Windows).
+use_clang_modules=false
+
+# Every step runs on the runner.
+use_remoteexec=false

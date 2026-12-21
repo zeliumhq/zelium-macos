@@ -1,0 +1,6 @@
+[submodule "zelium"]
+	path = zelium
+	url = https://github.com/zeliumhq/zelium.git
+[submodule "helium-macos"]
+	path = helium-macos
+	url = https://github.com/imputnet/helium-macos.git

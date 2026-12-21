@@ -1,0 +1,10 @@
+/build/
+/spike-out/
+*.log
+*.tar
+*.tar.xz
+*.tar.zst
+*.dmg
+__pycache__/
+*.pyc
+.DS_Store
