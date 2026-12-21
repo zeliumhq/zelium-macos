@@ -1,0 +1,157 @@
+name: Check and publish a release
+description: >-
+  The release gate (zelium's `release verify-packages`) over the disk images of this run and,
+  with publish, the release (.github/scripts/publish.sh): build.yml's publish and release_check
+  jobs, which run no build code. For each architecture it downloads the artifact
+  zelium-macos-<arch>, checks it against the package job's sha256sum line (build-parts.yml's
+  packages-sha256), writes SHA256SUMS-<arch>.txt from that line and, for a signed release, takes
+  the image's detached signature from zelium-signatures-<arch>, checked against
+  signatures-sha256. Then release-to zelium-macos makes this repository's release, tagged
+  <Helium version>-<zelium commit> on this commit, with GitHub's token; zelium-dev replaces the
+  macOS files of zeliumhq/zelium's shared development release (tag dev) with zelium-repo-token,
+  which only that step gets.
+
+inputs:
+  token:
+    description: >-
+      GitHub's token of the job: attestations: read for the gate, contents: write on this
+      repository for its release
+    required: true
+  arches:
+    description: "The architectures built: arm64 and/or x64, space-separated"
+    required: true
+  packages-sha256-arm64:
+    description: "build-parts.yml's packages-sha256 of the arm64 build ('' when not built)"
+    required: false
+    default: ""
+  packages-sha256-x64:
+    description: "build-parts.yml's packages-sha256 of the x64 build ('' when not built)"
+    required: false
+    default: ""
+  signed:
+    description: "'true' when every disk image must carry its detached GPG signature"
+    required: false
+    default: "false"
+  signatures-sha256-arm64:
+    description: "With signed: build-parts.yml's signatures-sha256 of the arm64 build"
+    required: false
+    default: ""
+  signatures-sha256-x64:
+    description: "With signed: build-parts.yml's signatures-sha256 of the x64 build"
+    required: false
+    default: ""
+  publish:
+    description: "'true' publishes after the gate; else only the gate runs (a release check)"
+    required: false
+    default: "false"
+  release-to:
+    description: >-
+      zelium-macos: this repository's release. zelium-dev: the macOS files of zeliumhq/zelium's
+      development release (tag dev), as zelium-dev-macos-<arch>.dmg
+    required: false
+    default: "zelium-macos"
+  prerelease:
+    description: "If 'true', this repository's release is a pre-release"
+    required: false
+    default: "true"
+  zelium-repo-token:
+    description: >-
+      With release-to zelium-dev: a token that may write zeliumhq/zelium's releases
+      (secrets.ZELIUM_REPO_TOKEN, of the environment release); nothing else gets it
+    required: false
+    default: ""
+
+outputs:
+  tag:
+    description: "The release's tag, <Helium version>-<first 8 hex digits of the zelium commit>"
+    value: ${{ steps.gate.outputs.tag }}
+
+runs:
+  using: composite
+  steps:
+    - name: Check the inputs
+      shell: bash
+      env:
+        ARCHES: ${{ inputs.arches }}
+        RELEASE_TO: ${{ inputs.release-to }}
+        PUBLISH: ${{ inputs.publish }}
+        HAS_REPO_TOKEN: ${{ inputs.zelium-repo-token != '' }}
+      run: |
+        case "$ARCHES" in
+          arm64|x64|'arm64 x64'|'x64 arm64') ;;
+          *) echo "::error::arches is '${ARCHES}', not arm64 and/or x64"; exit 1 ;;
+        esac
+        case "$RELEASE_TO" in
+          zelium-macos|zelium-dev) ;;
+          *) echo "::error::release-to is '${RELEASE_TO}', not zelium-macos or zelium-dev"; exit 1 ;;
+        esac
+        if [ "$PUBLISH" = true ] && [ "$RELEASE_TO" = zelium-dev ] && [ "$HAS_REPO_TOKEN" != true ]; then
+          echo "::error::publishing to zeliumhq/zelium's dev release needs the secret ZELIUM_REPO_TOKEN (environment release)"
+          exit 1
+        fi
+
+    - name: Load zelium's CI package
+      uses: ./.github/actions/zelium-ci
+
+    - name: Download the arm64 disk image
+      if: contains(inputs.arches, 'arm64')
+      uses: ./.github/actions/download-artifact
+      with:
+        name: zelium-macos-arm64
+        path: ${{ runner.temp }}/zelium-release
+
+    - name: Download the x64 disk image
+      if: contains(inputs.arches, 'x64')
+      uses: ./.github/actions/download-artifact
+      with:
+        name: zelium-macos-x64
+        path: ${{ runner.temp }}/zelium-release
+
+    # One directory each, zelium-signatures-<arch>: publish.sh checks each set against the digest
+    # its signing job reported before it takes the signature.
+    - name: Download the signatures
+      if: inputs.signed == 'true'
+      uses: ./.github/actions/download-artifact
+      with:
+        pattern: zelium-signatures-*
+        path: ${{ runner.temp }}/zelium-signatures
+
+    - name: Check the disk images
+      id: gate
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        ARCHES: ${{ inputs.arches }}
+        SUMS_ARM64: ${{ inputs.packages-sha256-arm64 }}
+        SUMS_X64: ${{ inputs.packages-sha256-x64 }}
+        SIGNED: ${{ inputs.signed }}
+        SIGNATURES_ARM64: ${{ inputs.signatures-sha256-arm64 }}
+        SIGNATURES_X64: ${{ inputs.signatures-sha256-x64 }}
+      run: |
+        PRODUCER_SUMS="${RUNNER_TEMP}/zelium-producer-sums.txt"
+        printf '%s\n%s\n' "$SUMS_ARM64" "$SUMS_X64" | sed '/^[[:space:]]*$/d' > "$PRODUCER_SUMS"
+        SIGNATURES_SHA256="arm64=${SIGNATURES_ARM64} x64=${SIGNATURES_X64}"
+        SIGNATURES_DIR="${RUNNER_TEMP}/zelium-signatures"
+        export PRODUCER_SUMS SIGNATURES_SHA256 SIGNATURES_DIR
+        bash ./.github/scripts/publish.sh gate "${RUNNER_TEMP}/zelium-release" \
+          | tee "${RUNNER_TEMP}/zelium-gate.txt"
+        tag="$(sed -n 's/^tag=//p' "${RUNNER_TEMP}/zelium-gate.txt" | tail -n 1)"
+        echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+    - name: Release
+      if: inputs.publish == 'true' && inputs.release-to == 'zelium-macos'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        ARCHES: ${{ inputs.arches }}
+        SIGNED: ${{ inputs.signed }}
+        PRERELEASE: ${{ inputs.prerelease }}
+      run: bash ./.github/scripts/publish.sh release "${RUNNER_TEMP}/zelium-release"
+
+    - name: Publish to zelium's development release
+      if: inputs.publish == 'true' && inputs.release-to == 'zelium-dev'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.zelium-repo-token }}
+        ARCHES: ${{ inputs.arches }}
+      run: bash ./.github/scripts/publish.sh dev "${RUNNER_TEMP}/zelium-release"

@@ -1,0 +1,60 @@
+name: Smoke test
+description: >-
+  Starts the app of a disk image headless and checks that it works (zelium's `smoke --dmg`):
+  the image attached read-only, its one app copied out as one installs it, the Info.plist's name
+  and version, the DevTools endpoint, chrome://version, a page that loads, renders and runs its
+  script, no crash for 30 seconds, a clean exit. The image is the one build-parts.yml's smoke job
+  downloaded and checked against the package job's SHA-256; its name has to carry the Helium
+  version this repository pins. It runs the build's code with no token and no write permission.
+
+inputs:
+  arch:
+    description: "arm64 or x64: the image's architecture, which the runner has to run"
+    required: true
+  dir:
+    description: "The directory that holds the disk image, alone"
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Find the pinned versions
+      id: versions
+      shell: bash
+      run: |
+        bash ./.github/scripts/pinned-versions.sh | tee "${RUNNER_TEMP}/zelium-pinned.env"
+        sed -n 's/^HELIUM_VERSION=/helium=/p; s/^CHROMIUM_VERSION=/chromium=/p' \
+          "${RUNNER_TEMP}/zelium-pinned.env" >> "$GITHUB_OUTPUT"
+
+    - name: Smoke test
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+        DIR: ${{ inputs.dir }}
+        HELIUM_VERSION: ${{ steps.versions.outputs.helium }}
+        CHROMIUM_VERSION: ${{ steps.versions.outputs.chromium }}
+      run: |
+        version_re='^[0-9]{1,4}(\.[0-9]{1,4}){3}$'
+        if ! [[ "$HELIUM_VERSION" =~ $version_re ]] || [ -z "$CHROMIUM_VERSION" ]; then
+          echo "::error::no pinned Helium and Chromium version ('${HELIUM_VERSION}', '${CHROMIUM_VERSION}')"
+          exit 1
+        fi
+        case "$ARCH" in
+          arm64|x64) ;;
+          *) echo "::error::arch is '${ARCH}', not arm64 or x64"; exit 1 ;;
+        esac
+        if [ "$(uname -m)" != "$( [ "$ARCH" = arm64 ] && echo arm64 || echo x86_64 )" ]; then
+          echo "::error::a ${ARCH} image on a $(uname -m) runner"
+          exit 1
+        fi
+        found="$(cd "$DIR" && ls)"
+        prefix="zelium_${HELIUM_VERSION}-"
+        rest="${found#"$prefix"}"
+        rest_re="^[0-9a-f]{8}_${ARCH}-macos[.]dmg\$"
+        if [ "$rest" = "$found" ] || ! [[ "$rest" =~ $rest_re ]]; then
+          echo "::error::${DIR} holds '${found}', not zelium_${HELIUM_VERSION}-<commit>_${ARCH}-macos.dmg alone"
+          exit 1
+        fi
+        python3 "$ZELIUM_CI/zelium_ci" smoke --dmg "${DIR}/${found}" \
+          --helium-version "$HELIUM_VERSION" --chromium-version "$CHROMIUM_VERSION" \
+          --product Zelium

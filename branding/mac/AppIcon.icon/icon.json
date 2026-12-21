@@ -1,0 +1,42 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.12549,0.12549,0.12549,1.00000",
+      "srgb:0.04706,0.04706,0.04706,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "fill": {
+            "solid": "srgb:0.98039,0.98039,0.98039,1.00000"
+          },
+          "glass": true,
+          "hidden": false,
+          "image-name": "lotus.svg",
+          "name": "lotus",
+          "position": {
+            "scale": 1.6094,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "specular": "inside",
+      "translucency": {
+        "enabled": true,
+        "value": 0.4
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

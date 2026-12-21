@@ -1,0 +1,110 @@
+name: Lint and test
+
+# The unit tests of the CI and build scripts (tests/, against zelium's CI package of the pinned
+# zelium), on Linux and again on macOS with the bash 3.2 that macOS ships; the check that
+# build-parts.yml is what zelium's `chain` writes; shellcheck on the scripts; and actionlint on
+# the workflows (with shellcheck on their run: scripts, as the runner image has it). Fast and
+# without secrets: on every pull request and every push to main, and from bump.yml on the branch
+# it pushed (a pull request that GitHub's token opens starts no workflow of its own).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "The branch or commit to check out and test"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: lint-${{ inputs.ref || github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Python unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/zelium-ci
+
+      - name: tests/
+        run: python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+      # build-parts.yml is written by zelium's ci/zelium_ci/chain.py, with the action pins of the
+      # other workflows and actions: change chain.py and write it again, never edit it here.
+      - name: build-parts.yml is chain.py's
+        run: >-
+          python3 "$ZELIUM_CI/zelium_ci" chain --platform macos
+          --output .github/workflows/build-parts.yml
+          --pins '.github/workflows/*.yml' --pins '.github/actions/*/action.yml' --check
+
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          shellcheck -x scripts/*.sh .github/scripts/*.sh
+
+  # The same tests where the scripts run: macOS' own /bin/bash (3.2) parses every script and
+  # every run: block of the composite actions.
+  test-macos:
+    name: Python unit tests (macOS, bash 3.2)
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - uses: ./.github/actions/zelium-ci
+
+      - name: tests/
+        env:
+          ZELIUM_BASH32: /bin/bash
+        run: |
+          /bin/bash --version | head -n 1
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+
+  actionlint:
+    name: actionlint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      ACTIONLINT_VERSION: 1.7.12
+      ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install actionlint
+        run: |
+          archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          curl --fail --location --retry 5 --retry-all-errors --retry-delay 10 \
+            -o "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${archive}"
+          echo "${ACTIONLINT_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum -c --strict
+          mkdir -p "${RUNNER_TEMP}/actionlint"
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/actionlint" actionlint
+          echo "${RUNNER_TEMP}/actionlint" >> "$GITHUB_PATH"
+
+      - name: Lint the workflows
+        run: |
+          shellcheck --version
+          actionlint -color

@@ -1,0 +1,96 @@
+name: Update zelium
+
+# Moves the zelium submodule to the newest commit of a zelium branch, and helium-macos to its
+# release on the helium-chromium that zelium's patches are written for (.github/scripts/bump.sh),
+# on a branch with a pull request, and runs lint.yml on that branch (its tests, and whether the new
+# zelium's chain.py still writes build-parts.yml) before anyone spends a day building it.
+#
+# The token that writes reaches one step, the one that pushes: the checkout keeps no credentials,
+# and the update itself runs no code of the zelium branch (it reads gitlinks only) and has no
+# token at all. push=true, straight to this branch, follows zelium's main only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      zelium-branch:
+        description: "The zelium branch to follow (push=true: main only)"
+        type: string
+        default: main
+      push:
+        description: "Commit straight to this branch instead of opening a pull request"
+        type: boolean
+        default: false
+
+# Every job asks for its own.
+permissions:
+  contents: read
+
+# One update at a time: a run waits for the one before it to push. GitHub keeps only the newest
+# waiting run, which is enough, since each run follows the branch's newest commit.
+concurrency:
+  group: bump
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  bump:
+    name: Update the submodules
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
+      ref: ${{ steps.push.outputs.ref }}
+    steps:
+      - name: Check the inputs
+        env:
+          ZELIUM_BRANCH: ${{ inputs.zelium-branch }}
+          BUMP_PUSH: ${{ inputs.push }}
+        run: |
+          if [ "$BUMP_PUSH" = true ] && [ "$ZELIUM_BRANCH" != main ]; then
+            echo "::error::push=true follows zelium's main only, not '${ZELIUM_BRANCH}'"
+            exit 1
+          fi
+
+      - name: Clone repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # The branch as it is now, not github.sha, the commit it was at when the run was queued:
+          # a run that waited for another starts from that one's commit.
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      # The pinned zelium's, for its retry command: nothing of the branch it moves to.
+      - name: Load zelium's CI package
+        uses: ./.github/actions/zelium-ci
+
+      - name: Update zelium and helium-macos
+        id: update
+        env:
+          ZELIUM_BRANCH: ${{ inputs.zelium-branch }}
+          BUMP_PUSH: ${{ inputs.push }}
+        run: bash ./.github/scripts/bump.sh update
+
+      - name: Push
+        id: push
+        if: steps.update.outputs.changed == 'true'
+        env:
+          ZELIUM_BRANCH: ${{ inputs.zelium-branch }}
+          BUMP_PUSH: ${{ inputs.push }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash ./.github/scripts/bump.sh push
+
+  check:
+    name: Check the update
+    needs: bump
+    if: needs.bump.outputs.changed == 'true' && needs.bump.outputs.ref != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/lint.yml
+    with:
+      ref: ${{ needs.bump.outputs.ref }}

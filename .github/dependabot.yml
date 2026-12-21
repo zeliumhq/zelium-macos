@@ -1,11 +1,15 @@
-# The actions the workflows use are pinned to commits; this proposes new ones once a week.
+# Workflows and composite actions pin every action to a full commit SHA (with its tag in a
+# comment): Dependabot proposes the updates once a week. build-parts.yml takes its pins from the
+# other files when zelium's chain.py writes it again (lint.yml checks that it is up to date).
 version: 2
 updates:
   - package-ecosystem: github-actions
-    directory: /
+    # "/" covers .github/workflows; the composite actions are listed on their own.
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
     groups:
       github-actions:
-        patterns:
-          - '*'
+        patterns: ["*"]

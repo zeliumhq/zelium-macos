@@ -1,0 +1,99 @@
+name: Download artifacts, with retries
+description: >-
+  actions/download-artifact@v4, tried up to three times, a minute and then three minutes apart: the
+  artifact storage drops a connection now and then, which shouldn't end a chain of 5-hour jobs. A
+  later attempt overwrites what a failed one left in path. From this run, or with run-id and
+  github-token from another run of this repository
+
+inputs:
+  name:
+    description: "Name of the artifact to download; empty to download by pattern"
+    required: false
+    default: ""
+  pattern:
+    description: "A glob of the artifacts to download, when name is empty"
+    required: false
+    default: ""
+  path:
+    description: "Where to put them; empty for the workspace"
+    required: false
+    default: ""
+  merge-multiple:
+    description: "If 'true', put the files of all matching artifacts in path itself"
+    required: false
+    default: "false"
+  run-id:
+    description: "ID of another run of this repository's workflows to download from; empty for this run"
+    required: false
+    default: ""
+  github-token:
+    description: "A token with actions: read on this repository, required with run-id"
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # Without a token, actions/download-artifact ignores run-id and takes this run's artifact.
+    - name: Check the inputs
+      if: inputs.run-id != '' && inputs.github-token == ''
+      shell: bash
+      env:
+        RUN_ID: ${{ inputs.run-id }}
+      run: |
+        echo "::error::downloading from run ${RUN_ID} needs github-token"
+        exit 1
+
+    - name: Download
+      id: first
+      continue-on-error: true
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        run-id: ${{ inputs.run-id || github.run_id }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Wait a minute
+      if: steps.first.outcome == 'failure'
+      shell: bash
+      env:
+        NAME: ${{ inputs.name || inputs.pattern }}
+      run: |
+        echo "::warning::downloading ${NAME} failed; trying again in a minute"
+        sleep 60
+
+    - name: Download again
+      id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        run-id: ${{ inputs.run-id || github.run_id }}
+        github-token: ${{ inputs.github-token }}
+
+    - name: Wait three minutes
+      if: steps.second.outcome == 'failure'
+      shell: bash
+      env:
+        NAME: ${{ inputs.name || inputs.pattern }}
+      run: |
+        echo "::warning::downloading ${NAME} failed again; trying a last time in three minutes"
+        sleep 180
+
+    - name: Download a last time
+      if: steps.second.outcome == 'failure'
+      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      with:
+        name: ${{ inputs.name }}
+        pattern: ${{ inputs.pattern }}
+        path: ${{ inputs.path }}
+        merge-multiple: ${{ inputs.merge-multiple }}
+        run-id: ${{ inputs.run-id || github.run_id }}
+        github-token: ${{ inputs.github-token }}

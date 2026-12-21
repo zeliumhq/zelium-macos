@@ -1,0 +1,436 @@
+name: Warm up the cache for a Helium release
+
+# Fills the remote compile cache for a new Helium before zelium is ported to it, so that the
+# official build that follows starts warm. Dispatched by hand with a release tag of
+# imputnet/helium-macos.
+#
+# prep prepares the tree as the official build does, with the zelium commit this repository pins
+# and helium-macos at the release: Helium's patches, then zelium's patches file by file at
+# --fuzz=0 (a file whose patches don't all apply stays Helium's), the branding, the translations,
+# Helium's PGO profile and the official GN args (prepare_tree_warm in scripts/shared.sh). Every
+# compile whose inputs come out the same as in the official build of the ported zelium is a cache
+# hit for it. The shards (warm-helium-shard.yml) then each compile a fixed, disjoint share of
+# those compiles, in parallel on GitHub-hosted runners, and publish attested manifests of what
+# they compiled. The official build (build-parts.yml) loads those manifests along with its own
+# when its tree is of the same Helium.
+#
+# Who may do what: check has contents: read only; prep and a shard's compile job add
+# attestations: read, and a shard's publish job (GitHub-hosted, no build code, main only)
+# id-token and attestations: write; cleanup actions: write. The shards take the tree that prep
+# reported (tree-sha256), and each builds reapi-trust-proxy itself (zelium's CI package).
+
+on:
+  workflow_dispatch:
+    inputs:
+      helium-tag:
+        description: "The tag of an imputnet/helium-macos release, e.g. 0.23.4.1"
+        required: true
+        type: string
+      arch:
+        description: "The architecture whose official build to warm up"
+        type: choice
+        options: [arm64, x64]
+        default: arm64
+      shards:
+        description: >-
+          How many parallel jobs to split the compiles into, 1 to 16. GitHub's Free, Pro and
+          Team plans run at most 5 macOS jobs of an account at a time; more shards just wait
+        required: false
+        type: number
+        default: 8
+      runner:
+        description: "GitHub-hosted runner of the jobs that prepare and compile"
+        type: choice
+        options: [macos-26-intel, macos-26]
+        default: macos-26-intel
+
+# Every job asks for its own.
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+# One warm-up of a Helium and architecture at a time; a second one waits and then starts from
+# what the first published (each shard loads its slot's manifest).
+concurrency:
+  group: warm-helium-cache-${{ inputs.helium-tag }}-${{ inputs.arch }}
+  cancel-in-progress: false
+
+env:
+  ARCH: ${{ inputs.arch }}
+  # The suffix the cache's epoch (ZELIUM_CACHE_MIN_EPOCH above 0) gives the shards' slots, as
+  # warm-helium-shard.yml names them.
+  EPOCH_SUFFIX: >-
+    ${{ (vars.ZELIUM_CACHE_MIN_EPOCH != '' && vars.ZELIUM_CACHE_MIN_EPOCH != '0') &&
+    format('_e{0}', vars.ZELIUM_CACHE_MIN_EPOCH) || '' }}
+
+jobs:
+  check:
+    name: Check the request
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      commit: ${{ steps.check.outputs.commit }}
+      matrix: ${{ steps.check.outputs.matrix }}
+      shards: ${{ steps.check.outputs.shards }}
+    steps:
+      - name: Check the tag and the shards
+        id: check
+        env:
+          TAG: ${{ inputs.helium-tag }}
+          SHARDS: ${{ inputs.shards }}
+          RUNNER: ${{ inputs.runner }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::the cache warm-up runs on main only, not on ${GITHUB_REF}"
+            exit 1
+          fi
+          if ! [[ "$TAG" =~ ^[0-9]{1,4}(\.[0-9]{1,4}){3}$ ]]; then
+            echo "::error::'${TAG}' is not a Helium release tag (A.B.C.D)"
+            exit 1
+          fi
+          if ! [[ "$ARCH" =~ ^(arm64|x64)$ ]] || ! [[ "$RUNNER" =~ ^(macos-26-intel|macos-26)$ ]]; then
+            echo "::error::arch must be arm64 or x64, and runner macos-26-intel or macos-26"
+            exit 1
+          fi
+          # mac-<arch>-official[_e<epoch>].helium-<tag>-<12 hex>.shard-NN (warm-helium-shard.yml)
+          # has to fit the proxy's 64 characters.
+          longest="mac-${ARCH}-official${EPOCH_SUFFIX}.helium-${TAG}-000000000000.shard-16"
+          if [ "${#longest}" -gt 64 ]; then
+            echo "::error::'${TAG}' is too long for a warm-up slot (${longest} is over 64 characters)"
+            exit 1
+          fi
+          if ! [[ "$SHARDS" =~ ^([1-9]|1[0-6])$ ]]; then
+            echo "::error::shards must be a whole number from 1 to 16, not '${SHARDS}'"
+            exit 1
+          fi
+
+          # A published release (a draft is invisible here anyway) with exactly this tag.
+          if ! release="$(gh api "repos/imputnet/helium-macos/releases/tags/${TAG}" \
+              --jq '[.tag_name, .draft, .prerelease, .published_at] | @tsv')"; then
+            echo "::error::imputnet/helium-macos has no published release ${TAG}"
+            exit 1
+          fi
+          IFS=$'\t' read -r name draft prerelease published <<< "$release"
+          if [ "$name" != "$TAG" ] || [ "$draft" != false ]; then
+            echo "::error::imputnet/helium-macos' release ${TAG} is not published"
+            exit 1
+          fi
+
+          # The commit the tag is at now; prep checks out exactly that.
+          ref="$(gh api "repos/imputnet/helium-macos/git/ref/tags/${TAG}" \
+              --jq '[.object.type, .object.sha] | @tsv')"
+          IFS=$'\t' read -r type sha <<< "$ref"
+          if [ "$type" = tag ]; then
+            ref="$(gh api "repos/imputnet/helium-macos/git/tags/${sha}" \
+                --jq '[.object.type, .object.sha] | @tsv')"
+            IFS=$'\t' read -r type sha <<< "$ref"
+          fi
+          if [ "$type" != commit ] || ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the tag ${TAG} doesn't point at a commit"
+            exit 1
+          fi
+
+          {
+            echo "tag=${TAG}"
+            echo "commit=${sha}"
+            echo "shards=${SHARDS}"
+            echo "matrix=$(seq -s, 1 "$SHARDS" | sed 's/.*/[&]/')"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### Cache warm-up for Helium ${TAG} (macOS ${ARCH})"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| Release | imputnet/helium-macos ${TAG}, published ${published} (pre-release: ${prerelease}) |"
+            echo "| Commit | \`${sha}\` |"
+            echo "| Shards | ${SHARDS} on ${RUNNER} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  prep:
+    name: Prepare the tree
+    needs: check
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      key: ${{ steps.version.outputs.key }}
+      xcode: ${{ steps.xcode.outputs.path }}
+      tree-sha256: ${{ steps.tree.outputs.tree-sha256 }}
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Load zelium's CI package
+        uses: ./.github/actions/zelium-ci
+
+      - name: Check out zelium (pinned) and Helium ${{ needs.check.outputs.tag }}
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: bash ./.github/scripts/warm-sources.sh "$TAG" "$COMMIT"
+
+      # The release's Xcode, which the shards select too: the tree's toolchain and SDK paths are
+      # those gn gen found here.
+      - name: Select the release's Xcode
+        run: bash ./scripts/mac-env.sh xcode
+
+      - name: Note the Xcode
+        id: xcode
+        run: echo "path=${ZELIUM_XCODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Free up runner space
+        run: bash ./scripts/mac-env.sh disk
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.13"
+
+      - name: Install the build tools
+        run: bash ./scripts/mac-env.sh tools --patch
+
+      # As untrusted code, like every build step (zelium's `cache run`, without the remote cache).
+      - name: Prepare the tree
+        env:
+          _ci_step: prepare-warm
+          _with_pgo: true
+          _runner_environment: ${{ runner.environment }}
+          _use_remoteexec: true
+        run: |
+          python3 "$ZELIUM_CI/zelium_ci" cache run --platform macos --mode off \
+            --cwd "$GITHUB_WORKSPACE" -- bash ./.github/scripts/build.sh
+          rm -rf build/download_cache
+
+      # build/ comes from the build: read as data, and it has to be the release asked for, so that
+      # the shards' slots carry the right version.
+      - name: Check the tree's Helium
+        id: version
+        env:
+          TAG: ${{ needs.check.outputs.tag }}
+          COMMIT: ${{ needs.check.outputs.commit }}
+        run: |
+          . ./scripts/release-env.sh
+          read_release_env build/release.env
+          if [ "$HELIUM_VERSION" != "$TAG" ] || [ "$HELIUM_MACOS_COMMIT" != "$COMMIT" ] \
+              || [ "$TARGET_CPU" != "$ARCH" ]; then
+            echo "::error::the tree is of Helium ${HELIUM_VERSION} (${HELIUM_MACOS_COMMIT}) for ${TARGET_CPU}, not ${TAG} (${COMMIT}) for ${ARCH}"
+            exit 1
+          fi
+          key="${HELIUM_VERSION}-${HELIUM_CHROMIUM_COMMIT:0:12}"
+          {
+            echo "version=${HELIUM_VERSION}"
+            echo "key=${key}"
+          } >> "$GITHUB_OUTPUT"
+          echo "| Warm-up key | \`${key}\` (slots \`mac-${ARCH}-official${EPOCH_SUFFIX}.helium-${key}.shard-N\`) |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report what went into the tree
+        if: always()
+        run: |
+          mkdir -p "${RUNNER_TEMP}/warm-prep"
+          for f in warm-variant warm-report.json warm-pgo.txt release.env warm-gn.log; do
+            if [ -f "build/${f}" ] && [ ! -L "build/${f}" ]; then
+              cp "build/${f}" "${RUNNER_TEMP}/warm-prep/"
+            fi
+          done
+          python3 - "${RUNNER_TEMP}/warm-prep" >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          import json, os, sys
+          d = sys.argv[1]
+          def read(name):
+              try:
+                  with open(os.path.join(d, name)) as f:
+                      return f.read()
+              except OSError:
+                  return ""
+          variant = read("warm-variant").strip() or "unknown"
+          print("### What the warm-up compiles\n")
+          print("| | |\n|---|---|")
+          print(f"| Variant | `{variant}` (full: zelium file by file; no-build-files: without its BUILD.gn changes; helium: Helium alone) |")
+          pgo = read("warm-pgo.txt").split()
+          if pgo:
+              print(f"| PGO profile | `{pgo[-1]}`, sha256 `{pgo[0]}` |")
+          try:
+              r = json.loads(read("warm-report.json") or "{}")
+          except ValueError:
+              r = {}
+          if r:
+              print(f"| zelium's patched files | {r.get('files_applied', 0)} applied, {r.get('files_skipped', 0)} kept as Helium's |")
+              print(f"| zelium's new files | {r.get('new_files', 0)} added, {len(r.get('new_files_clashing', []))} not added (Helium has a file of that name) |")
+              skipped = r.get("skipped", [])
+              if skipped:
+                  print("\n<details><summary>Files kept as Helium's</summary>\n")
+                  for s in skipped:
+                      print(f"- `{s.get('file', '?')}`: {s.get('why', '')}")
+                  print("\n</details>")
+          print()
+          EOF
+
+      - name: Upload the report
+        if: always()
+        continue-on-error: true
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: warm-prep-report-${{ env.ARCH }}
+          path: ${{ runner.temp }}/warm-prep/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Export the tree
+        run: |
+          mkdir -p "${RUNNER_TEMP}/zelium-tree-out"
+          bash ./.github/scripts/export-tree.sh "${RUNNER_TEMP}/zelium-tree-out/build-cache-${ARCH}.tar.zst"
+
+      - name: Hash the tree
+        id: tree
+        run: >-
+          python3 "$ZELIUM_CI/zelium_ci" artifact hash "${RUNNER_TEMP}/zelium-tree-out"
+          --output tree-sha256
+
+      - name: Upload the tree
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: build-cache-${{ env.ARCH }}
+          path: ${{ runner.temp }}/zelium-tree-out/
+          retention-days: 1
+          compression-level: 0
+
+  shard:
+    name: Shard ${{ matrix.shard }}
+    needs: [check, prep]
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.check.outputs.matrix) }}
+    uses: ./.github/workflows/warm-helium-shard.yml
+    # The most any of its jobs gets: only its publish job (GitHub-hosted, no build code) signs.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      shard: ${{ matrix.shard }}
+      shards: ${{ fromJSON(needs.check.outputs.shards) }}
+      arch: ${{ inputs.arch }}
+      runs-on: ${{ inputs.runner }}
+      xcode: ${{ needs.prep.outputs.xcode }}
+      warm-key: ${{ needs.prep.outputs.key }}
+      tree-sha256: ${{ needs.prep.outputs.tree-sha256 }}
+    secrets:
+      ZELIUM_CACHE_ENDPOINT: ${{ secrets.ZELIUM_CACHE_ENDPOINT }}
+      ZELIUM_CACHE_CA_CERT: ${{ secrets.ZELIUM_CACHE_CA_CERT }}
+      ZELIUM_CACHE_CLIENT_CERT: ${{ secrets.ZELIUM_CACHE_CLIENT_CERT }}
+      ZELIUM_CACHE_CLIENT_KEY: ${{ secrets.ZELIUM_CACHE_CLIENT_KEY }}
+
+  summary:
+    name: Summary
+    needs: [check, prep, shard]
+    if: ${{ !cancelled() && needs.prep.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /.github/actions/download-artifact/
+          sparse-checkout-cone-mode: false
+
+      - name: Download the shards' numbers
+        continue-on-error: true
+        uses: ./.github/actions/download-artifact
+        with:
+          pattern: warm-stats-shard-*
+          path: ${{ runner.temp }}/warm-stats
+          merge-multiple: "true"
+
+      - name: Sum up
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ needs.prep.outputs.key }}
+        run: |
+          gh api --paginate \
+              "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs" \
+              --jq '.jobs[] | [.name, .conclusion // .status] | @tsv' > "${RUNNER_TEMP}/jobs.tsv" || true
+          python3 - "${RUNNER_TEMP}/warm-stats" "${RUNNER_TEMP}/jobs.tsv" <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, json, os, re, sys
+          stats_dir, jobs_file = sys.argv[1], sys.argv[2]
+          def count(v):
+              return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+          published = {}
+          try:
+              for line in open(jobs_file):
+                  name, _, conclusion = line.rstrip("\n").partition("\t")
+                  m = re.match(r"Shard (\d+) / Publish the cache manifest$", name)
+                  if m and re.fullmatch(r"[a-z_]+", conclusion):
+                      published[int(m.group(1))] = conclusion
+          except OSError:
+              pass
+          rows = []
+          for path in sorted(glob.glob(os.path.join(stats_dir, "shard-*.json"))):
+              try:
+                  r = json.load(open(path))
+                  if isinstance(r, dict) and isinstance(r.get("shard"), int):
+                      rows.append(r)
+              except (OSError, ValueError):
+                  pass
+          rows.sort(key=lambda r: r["shard"])
+          keys = ("ac_hits", "ac_misses", "ac_writes", "ac_writes_rejected", "upstream_errors", "cas_uploaded_bytes")
+          print(f"### Warm-up of Helium {os.environ.get('KEY', '?')}: shards\n")
+          print("| Shard | Status | Compiles | Hits | Misses | Cache writes | Rejected writes | Upstream errors | Uploaded | Manifest |")
+          print("|---:|---|---:|---:|---:|---:|---:|---:|---:|---|")
+          total = dict.fromkeys(keys + ("compiles",), 0)
+          for r in rows:
+              c = r.get("compile") if isinstance(r.get("compile"), dict) else {}
+              p = r.get("proxy") if isinstance(r.get("proxy"), dict) else {}
+              n = r["shard"]
+              status = c.get("status") if c.get("status") in ("completed", "timeout") else "failed"
+              v = {k: count(p.get(k)) for k in keys}
+              v["compiles"] = count(c.get("compiles"))
+              for k in total:
+                  total[k] += v[k]
+              attested = published.get(n, "not run")
+              print(f"| {n} | {status} | {v['compiles']} | {v['ac_hits']} | {v['ac_misses']} | {v['ac_writes']} "
+                    f"| {v['ac_writes_rejected']} | {v['upstream_errors']} | {v['cas_uploaded_bytes'] / 2**30:.1f} GiB "
+                    f"| {'attested, published' if attested == 'success' else attested} |")
+          if rows:
+              print(f"| all | | {total['compiles']} | {total['ac_hits']} | {total['ac_misses']} | {total['ac_writes']} "
+                    f"| {total['ac_writes_rejected']} | {total['upstream_errors']} | {total['cas_uploaded_bytes'] / 2**30:.1f} GiB | |")
+          else:
+              print("\nNo shard reported its numbers.")
+          print()
+          EOF
+
+  # Once every shard succeeded; until then "Re-run failed jobs" can run a shard again (the tree is
+  # kept for a day).
+  cleanup:
+    name: Delete the tree
+    needs: [prep, shard]
+    if: ${{ !cancelled() && needs.prep.result == 'success' && needs.shard.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          submodules: true
+
+      - name: Delete the tree artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 zelium/ci/zelium_ci artifact delete "build-cache-$ARCH"

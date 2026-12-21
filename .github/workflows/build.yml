@@ -1,0 +1,243 @@
+name: Build macOS release
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Architectures to build (arm64 is cross-compiled on the Intel runner by default)"
+        type: choice
+        options: [arm64, x64, both]
+        default: arm64
+      runner:
+        description: >-
+          GitHub-hosted runner of the build jobs: macos-26-intel (4 cores, 14 GiB, some 230 GiB
+          of disk once cleaned up) or macos-26. The smoke test runs on the disk image's own
+          architecture either way
+        type: choice
+        options: [macos-26-intel, macos-26]
+        default: macos-26-intel
+      zelium-ref:
+        description: "Build this branch, tag or commit of zeliumhq/zelium instead of the pinned one (no release then)"
+        type: string
+        default: ""
+      pgo:
+        description: "Build with Helium's PGO profile (fails without it)"
+        type: boolean
+        default: true
+      cache:
+        description: >-
+          Use the remote compile cache: verified hits for a build of the pinned zelium, and a
+          build of main also stores its results. A zelium-ref builds without it. Off: a build
+          without any cache
+        type: boolean
+        default: true
+      thinlto-check:
+        description: >-
+          Link the app again without the ThinLTO cache and compare (README.md, "ThinLTO cache"),
+          if the build linked with a restored one. auto: until three checks in a row passed,
+          then weekly
+        type: choice
+        options: [auto, always, never]
+        default: auto
+      repro:
+        description: >-
+          Build from nothing to compare with a cached build of the same commit: the same GN args,
+          but no cached compile, warm-up or ThinLTO cache; read-only, never released
+        type: boolean
+        default: false
+      release-check:
+        description: >-
+          Build as a release and run the release gate over the disk images, without signing
+          with GPG or publishing
+        type: boolean
+        default: false
+      release-build:
+        description: "Sign the disk images with GPG and publish them when the build succeeds (main only)"
+        type: boolean
+        default: false
+      release-to:
+        description: >-
+          zelium-macos: a pre-release of this repository, tagged <Helium version>-<zelium commit>.
+          zelium-dev: replace the macOS files of zeliumhq/zelium's dev pre-release (needs the
+          secret ZELIUM_REPO_TOKEN)
+        type: choice
+        options: [zelium-macos, zelium-dev]
+        default: zelium-macos
+
+# Every job asks for its own.
+permissions:
+  contents: read
+
+jobs:
+  # One call of build-parts.yml (zelium's ci/zelium_ci/chain.py writes it) per architecture, not a
+  # matrix: the publish job takes each architecture's packages-sha256 and signatures-sha256
+  # outputs. Each call smoke-tests its disk image as soon as it is there (smoke: true), on a
+  # runner of the image's architecture, and fails when the smoke test does. A release build
+  # links cold where no ThinLTO cache check can vouch for a restored cache: without the cache,
+  # and off main, whose builds never check (build-parts.yml's setup job plans the check).
+  parts_arm64:
+    name: Build arm64 (chained jobs)
+    if: inputs.arch == 'arm64' || inputs.arch == 'both'
+    uses: ./.github/workflows/build-parts.yml
+    # Only what build-parts.yml uses. The cache's credentials only reach a build that uses the
+    # cache, and the GPG key only a build that may be released: build-parts.yml hands it to its
+    # gpg_sign job alone, in the environment release, which runs no build code.
+    secrets:
+      GPG_PRIVATE_KEY: ${{ inputs.release-build && !inputs.release-check && secrets.GPG_PRIVATE_KEY || '' }}
+      GPG_PASSPHRASE: ${{ inputs.release-build && !inputs.release-check && secrets.GPG_PASSPHRASE || '' }}
+      ZELIUM_CACHE_ENDPOINT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_ENDPOINT || '' }}
+      ZELIUM_CACHE_CA_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CA_CERT || '' }}
+      ZELIUM_CACHE_CLIENT_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CLIENT_CERT || '' }}
+      ZELIUM_CACHE_CLIENT_KEY: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CLIENT_KEY || '' }}
+    # The most any of its jobs gets: build-parts.yml grants id-token and attestations: write only
+    # to its jobs that run no build code (cache_part_N, thinlto, attest), actions: write only to
+    # its cleanup job and actions: read to its setup job; the build jobs get contents and
+    # attestations: read.
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+      attestations: write
+    with:
+      arch: arm64
+      runs-on: ${{ inputs.runner }}
+      zelium-ref: ${{ inputs.zelium-ref }}
+      pgo: ${{ inputs.pgo }}
+      use-cache: ${{ inputs.cache }}
+      thinlto-check: ${{ inputs.thinlto-check }}
+      release-build: ${{ inputs.release-build }}
+      cold-link: >-
+        ${{ inputs.repro || ((inputs.release-build || inputs.release-check) &&
+            (!inputs.cache || github.ref != 'refs/heads/main')) }}
+      release-check: ${{ inputs.release-check }}
+      repro: ${{ inputs.repro }}
+      smoke: true
+
+  parts_x64:
+    name: Build x64 (chained jobs)
+    if: inputs.arch == 'x64' || inputs.arch == 'both'
+    uses: ./.github/workflows/build-parts.yml
+    # As parts_arm64.
+    secrets:
+      GPG_PRIVATE_KEY: ${{ inputs.release-build && !inputs.release-check && secrets.GPG_PRIVATE_KEY || '' }}
+      GPG_PASSPHRASE: ${{ inputs.release-build && !inputs.release-check && secrets.GPG_PASSPHRASE || '' }}
+      ZELIUM_CACHE_ENDPOINT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_ENDPOINT || '' }}
+      ZELIUM_CACHE_CA_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CA_CERT || '' }}
+      ZELIUM_CACHE_CLIENT_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CLIENT_CERT || '' }}
+      ZELIUM_CACHE_CLIENT_KEY: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CLIENT_KEY || '' }}
+    permissions:
+      contents: read
+      actions: write
+      id-token: write
+      attestations: write
+    with:
+      arch: x64
+      runs-on: ${{ inputs.runner }}
+      zelium-ref: ${{ inputs.zelium-ref }}
+      pgo: ${{ inputs.pgo }}
+      use-cache: ${{ inputs.cache }}
+      thinlto-check: ${{ inputs.thinlto-check }}
+      release-build: ${{ inputs.release-build }}
+      cold-link: >-
+        ${{ inputs.repro || ((inputs.release-build || inputs.release-check) &&
+            (!inputs.cache || github.ref != 'refs/heads/main')) }}
+      release-check: ${{ inputs.release-check }}
+      repro: ${{ inputs.repro }}
+      smoke: true
+
+  # At the start, while this commit is main's newest: a ref on it that lets the publish job tag
+  # it with the run's token even after main's workflows changed (zelium's `release anchor`).
+  # zeliumhq/zelium's dev release gets no tag.
+  anchor:
+    name: Hold the commit for the release
+    if: >-
+      github.ref == 'refs/heads/main' && inputs.release-build && !inputs.release-check &&
+      inputs.zelium-ref == '' && !inputs.repro && inputs.release-to == 'zelium-macos'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read  # the age of earlier runs, whose refs it deletes
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/zelium-ci
+
+      - name: Point refs/zelium-builds/${{ github.run_id }} at this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 "$ZELIUM_CI/zelium_ci" release anchor create
+
+  # The release gate (zelium's `release verify-packages`, .github/actions/publish) of a release
+  # check: the exact disk image of every architecture built, each the one its package job
+  # reported, each with build-parts.yml's provenance from this run, once every image passed its
+  # smoke test (in build-parts.yml). Nothing is signed or published, and the job is in no
+  # environment.
+  release_check:
+    name: Check the release
+    needs: [parts_arm64, parts_x64]
+    if: >-
+      ${{ !cancelled() && inputs.release-check && inputs.zelium-ref == '' && !inputs.repro
+      && contains(needs.*.result, 'success')
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/publish
+        with:
+          token: ${{ github.token }}
+          arches: ${{ inputs.arch == 'both' && 'arm64 x64' || inputs.arch }}
+          packages-sha256-arm64: ${{ needs.parts_arm64.outputs.packages-sha256 }}
+          packages-sha256-x64: ${{ needs.parts_x64.outputs.packages-sha256 }}
+          signed: "false"
+          publish: "false"
+
+  # The same gate, then the release: only once the smoke test of every architecture passed and
+  # its disk image was signed (gpg_sign in build-parts.yml), whose signatures it checks against
+  # the digests the signing jobs reported. In the environment release, which allows main only;
+  # of its secrets it reads ZELIUM_REPO_TOKEN alone, for zeliumhq/zelium's dev release, in that
+  # step alone.
+  publish:
+    name: Publish
+    needs: [parts_arm64, parts_x64]
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' && inputs.release-build
+      && !inputs.release-check && inputs.zelium-ref == '' && !inputs.repro
+      && contains(needs.*.result, 'success')
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: write
+      # gh attestation verify of every file before it is published
+      attestations: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: ./.github/actions/publish
+        with:
+          token: ${{ github.token }}
+          arches: ${{ inputs.arch == 'both' && 'arm64 x64' || inputs.arch }}
+          packages-sha256-arm64: ${{ needs.parts_arm64.outputs.packages-sha256 }}
+          packages-sha256-x64: ${{ needs.parts_x64.outputs.packages-sha256 }}
+          signed: "true"
+          signatures-sha256-arm64: ${{ needs.parts_arm64.outputs.signatures-sha256 }}
+          signatures-sha256-x64: ${{ needs.parts_x64.outputs.signatures-sha256 }}
+          publish: "true"
+          release-to: ${{ inputs.release-to }}
+          prerelease: "true"
+          zelium-repo-token: ${{ inputs.release-to == 'zelium-dev' && secrets.ZELIUM_REPO_TOKEN || '' }}

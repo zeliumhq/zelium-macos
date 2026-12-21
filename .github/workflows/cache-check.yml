@@ -1,0 +1,93 @@
+name: Check the cache's manifests
+
+# Starts the remote compile cache exactly as a build part does (zelium's `cache run --platform
+# macos`, read mode) around a command that compiles nothing: shows whether a slot's manifest and,
+# with warm-key, the cache warm-up's manifests for that Helium verify and load. A dry run of the
+# official build's cache path, and a check before building on a warm-up. It runs on Linux: the
+# check is the same there, and compiles nothing.
+
+on:
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: "The build's manifest slot"
+        type: choice
+        options:
+          - mac-arm64-official
+          - mac-arm64-official-nopgo
+          - mac-x64-official
+          - mac-x64-official-nopgo
+        default: mac-arm64-official
+      warm-key:
+        description: >-
+          Also load a warm-up's manifests: <Helium version>-<12 hex digits of its
+          helium-chromium commit>, as the warm-up's summary shows it; empty: none
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: Load the manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - name: Check the inputs
+        env:
+          KEY: ${{ inputs.warm-key }}
+        run: |
+          if [ -n "$KEY" ] && ! [[ "$KEY" =~ ^[0-9]{1,4}(\.[0-9]{1,4}){3}-[0-9a-f]{12}$ ]]; then
+            echo "::error::'${KEY}' is not <Helium version>-<12 hex digits>"
+            exit 1
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Load zelium's CI package
+        id: ci
+        uses: ./.github/actions/zelium-ci
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ steps.ci.outputs.root }}/tools/reapi-trust-proxy/go.mod
+          cache: false
+
+      # gh attestation verify of every manifest needs GH_TOKEN; the cache's epoch and revoked files
+      # as a build part has them, and the slot of that epoch (`_e<N>`, as build-parts.yml names it).
+      - name: Start and stop the remote cache
+        id: cache
+        env:
+          SLOT: >-
+            ${{ format('{0}{1}', inputs.slot,
+            (vars.ZELIUM_CACHE_MIN_EPOCH != '' && vars.ZELIUM_CACHE_MIN_EPOCH != '0') &&
+            format('_e{0}', vars.ZELIUM_CACHE_MIN_EPOCH) || '') }}
+          KEY: ${{ inputs.warm-key }}
+          MIN_EPOCH: ${{ vars.ZELIUM_CACHE_MIN_EPOCH || '0' }}
+          GH_TOKEN: ${{ github.token }}
+          ZELIUM_CACHE_ENDPOINT: ${{ secrets.ZELIUM_CACHE_ENDPOINT }}
+          ZELIUM_CACHE_CA_CERT: ${{ secrets.ZELIUM_CACHE_CA_CERT }}
+          ZELIUM_CACHE_CLIENT_CERT: ${{ secrets.ZELIUM_CACHE_CLIENT_CERT }}
+          ZELIUM_CACHE_CLIENT_KEY: ${{ secrets.ZELIUM_CACHE_CLIENT_KEY }}
+        run: >-
+          python3 "$ZELIUM_CI/zelium_ci" cache run --platform macos --mode read --slot "$SLOT"
+          ${KEY:+--warm-key "$KEY"} --min-epoch "$MIN_EPOCH"
+          --revoked-file "$ZELIUM_CI/revoked.txt" --zelium-root "$ZELIUM_CI_ROOT" -- true
+
+      - name: Require the cache
+        if: steps.cache.outputs.cache-mode != 'read'
+        env:
+          MODE: ${{ steps.cache.outputs.cache-mode }}
+        run: |
+          echo "::error::reapi-trust-proxy did not start in read mode ('${MODE}'; see above)"
+          exit 1

@@ -1,0 +1,100 @@
+name: Package zelium
+description: >-
+  The disk image of a completed build (build-parts.yml's package job): takes the build tree the
+  build's last part reported, checked against its SHA-256, checks the app (Zelium's, of the
+  build's architecture, without Sparkle, with the icon the build compiled from zelium's sources,
+  never Helium's), signs it ad hoc (no identity, no key: nothing is notarized) and puts it on a
+  disk image with a link to /Applications (.github/scripts/package.sh). Uploads the image alone
+  as zelium-macos-<arch>, and reports its SHA-256 in the sha256sum format that build-parts.yml's
+  gpg_sign, attest and smoke jobs check.
+
+inputs:
+  tree-sha256:
+    description: "The tree-sha256 output of the part that completed the build"
+    required: true
+
+outputs:
+  version:
+    description: "The release tag: <Helium version>-<first 8 hex digits of the zelium commit>"
+    value: ${{ steps.package.outputs.version }}
+  checksums:
+    description: "'<sha256>  zelium_<tag>_<arch>-macos.dmg', one line"
+    value: ${{ steps.package.outputs.checksums }}
+
+runs:
+  using: composite
+  steps:
+    - name: Load zelium's CI package
+      uses: ./.github/actions/zelium-ci
+
+    # Room for the tree a build that is not a release hands on whole.
+    - name: Free up runner space
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: bash ./scripts/mac-env.sh disk
+
+    - name: Install the build tools
+      shell: bash
+      run: bash ./scripts/mac-env.sh tools
+
+    - name: Download the build tree
+      uses: ./.github/actions/download-artifact
+      with:
+        name: build-cache-${{ env.ARCH }}
+        path: ${{ runner.temp }}/zelium-tree-in
+
+    - name: Check the build tree
+      shell: bash
+      env:
+        TREE_SHA256: ${{ inputs.tree-sha256 }}
+      run: |
+        if [ -z "$TREE_SHA256" ]; then
+          echo "::error::no tree-sha256 from the part that completed the build"
+          exit 1
+        fi
+        python3 "$ZELIUM_CI/zelium_ci" artifact verify-set --dir "${RUNNER_TEMP}/zelium-tree-in" \
+          --expected-sha256 "$TREE_SHA256"
+
+    - name: Import the build tree
+      shell: bash
+      run: |
+        bash ./.github/scripts/import-tree.sh \
+          "${RUNNER_TEMP}/zelium-tree-in/build-cache-${ARCH}.tar.zst"
+        rm -rf "${RUNNER_TEMP}/zelium-tree-in"
+
+    # Helium's own Assets.car and app.icns (resources/assets), which the app's must not be.
+    - name: Fetch helium-macos
+      shell: bash
+      run: |
+        export GIT_TERMINAL_PROMPT=0
+        git submodule update --init --depth 1 helium-macos
+
+    - name: Package
+      id: package
+      shell: bash
+      run: |
+        dir="${RUNNER_TEMP}/zelium-dmg"
+        rm -rf "$dir"
+        bash ./.github/scripts/package.sh "$dir" | tee "${RUNNER_TEMP}/zelium-package.txt"
+        tag="$(sed -n 's/^tag=//p' "${RUNNER_TEMP}/zelium-package.txt" | tail -n 1)"
+        rm -f "${RUNNER_TEMP}/zelium-package.txt"
+        dmg="zelium_${tag}_${ARCH}-macos.dmg"
+        found="$(cd "$dir" && ls)"
+        if [ -z "$tag" ] || [ "$found" != "$dmg" ]; then
+          echo "::error::package.sh made '${found}', not ${dmg} alone"
+          exit 1
+        fi
+        line="$(cd "$dir" && shasum -a 256 "$dmg")"
+        echo "$line"
+        {
+          echo "version=${tag}"
+          echo "checksums=${line}"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Upload the disk image
+      uses: ./.github/actions/upload-artifact
+      with:
+        name: zelium-macos-${{ env.ARCH }}
+        path: ${{ runner.temp }}/zelium-dmg/zelium_${{ steps.package.outputs.version }}_${{ env.ARCH }}-macos.dmg
+        retention-days: 14
+        compression-level: 0

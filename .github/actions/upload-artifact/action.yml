@@ -1,0 +1,84 @@
+name: Upload an artifact, with retries
+description: >-
+  actions/upload-artifact@v4, tried up to three times, a minute and then three minutes apart: the
+  artifact storage drops a connection now and then, and the build tree a part hands on is 5 hours
+  of work (its upload deletes the part before's tree first, so nothing could be re-run). Always
+  overwrites an artifact of the same name, which a failed attempt or an earlier run attempt of a
+  re-run job leaves behind.
+
+inputs:
+  name:
+    description: "Name of the artifact"
+    required: true
+  path:
+    description: "Files to upload, as actions/upload-artifact takes them"
+    required: true
+  if-no-files-found:
+    description: "error, warn or ignore"
+    required: false
+    default: error
+  retention-days:
+    description: "Days to keep the artifact; empty for the repository's default"
+    required: false
+    default: ""
+  compression-level:
+    description: "Zip compression level, 0 (none) to 9"
+    required: false
+    default: "6"
+
+runs:
+  using: composite
+  steps:
+    - name: Upload
+      id: first
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        retention-days: ${{ inputs.retention-days }}
+        compression-level: ${{ inputs.compression-level }}
+        overwrite: true
+
+    - name: Wait a minute
+      if: steps.first.outcome == 'failure'
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        echo "::warning::uploading ${NAME} failed; trying again in a minute"
+        sleep 60
+
+    - name: Upload again
+      id: second
+      if: steps.first.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        retention-days: ${{ inputs.retention-days }}
+        compression-level: ${{ inputs.compression-level }}
+        overwrite: true
+
+    - name: Wait three minutes
+      if: steps.second.outcome == 'failure'
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        echo "::warning::uploading ${NAME} failed again; trying a last time in three minutes"
+        sleep 180
+
+    - name: Upload a last time
+      if: steps.second.outcome == 'failure'
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      with:
+        name: ${{ inputs.name }}
+        path: ${{ inputs.path }}
+        if-no-files-found: ${{ inputs.if-no-files-found }}
+        retention-days: ${{ inputs.retention-days }}
+        compression-level: ${{ inputs.compression-level }}
+        overwrite: true

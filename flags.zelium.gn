@@ -2,8 +2,10 @@
 # by zelium's `gn-args` (zelium/ci/zelium_ci): an arg set here replaces Helium's value, and an arg
 # stays where it was first set (`--order first --style compact`, as on Windows).
 #
-# target_cpu and the PGO profile (pgo_data_path, or chrome_pgo_phase=0 when Helium publishes none
-# for this Chromium) are set by scripts/spike.sh.
+# target_cpu, the PGO profile (pgo_data_path, or chrome_pgo_phase=0 without PGO) and
+# use_remoteexec (true with the remote compile cache) come after this file: write_gn_args in
+# scripts/shared.sh for the CI builds, and scripts/spike.sh's own for the spike. check_gn_args in
+# scripts/shared.sh then checks the effective values of this file's args after gn gen.
 
 # Zelium publishes no symbols, as on Windows: no debug info in the objects, and no dSYM bundles,
 # which an official macOS build otherwise makes for every binary with dsymutil.
@@ -12,9 +14,15 @@ blink_symbol_level=0
 v8_symbol_level=0
 enable_dsyms=false
 
-# Clang modules change every compile's inputs and command line; the remote cache keys of zelium's
-# other platforms are made without them (zelium_ci's cache_gn_args on Windows).
+# Clang modules change every compile's inputs and command line; the remote cache's keys are made
+# without them (zelium_ci's cache_gn_args for macOS, which `siso-flags` checks in args.gn).
 use_clang_modules=false
 
-# Every step runs on the runner.
+# Helium's updater (Sparkle) looks for Helium's own releases, signed with Helium's key: never in
+# a zelium build. Off is Helium's default (chrome/updater/sparkle.gni); set here so that
+# check_gn_args sees it.
+enable_sparkle=false
+
+# Every step runs on the runner; the CI builds with the remote compile cache set it to true after
+# this file (siso then looks each compile up in the cache, and still runs it locally).
 use_remoteexec=false

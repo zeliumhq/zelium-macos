@@ -1,0 +1,112 @@
+name: Link without the ThinLTO cache
+description: >-
+  Whether the linker's ThinLTO cache changed a build's output (README.md, "ThinLTO cache"), when
+  the part that completed the build had no time to compare itself (in-part-check): takes the
+  build tree the build's last part reported, sets its ThinLTO cache and the binaries linked
+  with it aside (zelium's `thinlto aside`), links those binaries again with an empty cache, and
+  compares the binaries and every cache entry the new link wrote with the one of the same key the
+  build's link used (`thinlto verdict`). Chromium warns that the cache can make builds
+  non-deterministic (build/config/compiler/BUILD.gn, crbug.com/1486045); this measures whether it
+  does here. build-parts.yml's thinlto job resets the slot's cache when anything differs, and its
+  gate job lets a release ship a link with a restored cache only when nothing did.
+
+inputs:
+  tree-sha256:
+    description: "The tree-sha256 output of the part that completed the build"
+    required: true
+
+outputs:
+  verdict:
+    description: "identical, differ or incomplete; empty when the comparison did not run"
+    value: ${{ steps.verdict.outputs.result }}
+
+runs:
+  using: composite
+  steps:
+    - name: Load zelium's CI package
+      uses: ./.github/actions/zelium-ci
+
+    # The Xcode the tree was prepared with: its toolchain and SDK paths are in the tree's GN
+    # files.
+    - name: Select Helium's Xcode
+      shell: bash
+      run: bash ./scripts/mac-env.sh xcode
+
+    - name: Free up runner space
+      if: runner.environment == 'github-hosted'
+      shell: bash
+      run: bash ./scripts/mac-env.sh disk
+
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      with:
+        python-version: "3.13"
+
+    - name: Install the build tools
+      shell: bash
+      run: bash ./scripts/mac-env.sh tools
+
+    - name: Download the build tree
+      uses: ./.github/actions/download-artifact
+      with:
+        name: build-cache-${{ env.ARCH }}
+        path: ${{ runner.temp }}/zelium-tree-in
+
+    - name: Check the build tree
+      shell: bash
+      env:
+        TREE_SHA256: ${{ inputs.tree-sha256 }}
+      run: |
+        if [ -z "$TREE_SHA256" ]; then
+          echo "::error::no tree-sha256 from the part that completed the build"
+          exit 1
+        fi
+        python3 "$ZELIUM_CI/zelium_ci" artifact verify-set --dir "${RUNNER_TEMP}/zelium-tree-in" \
+          --expected-sha256 "$TREE_SHA256"
+
+    - name: Import the build tree
+      shell: bash
+      run: |
+        bash ./.github/scripts/import-tree.sh \
+          "${RUNNER_TEMP}/zelium-tree-in/build-cache-${ARCH}.tar.zst"
+        rm -rf "${RUNNER_TEMP}/zelium-tree-in"
+
+    # The binaries' names hold spaces (the framework's and the app's executables): one a line in
+    # the targets file the relink reads, never a list split at blanks.
+    - name: Set the build's link aside
+      id: aside
+      shell: bash
+      run: |
+        python3 "$ZELIUM_CI/zelium_ci" thinlto aside --platform macos build/src/out/Default \
+          "${RUNNER_TEMP}/zelium-thinlto-check"
+        python3 "$ZELIUM_CI/zelium_ci" thinlto targets --platform macos \
+          "${RUNNER_TEMP}/zelium-thinlto-check" > "${RUNNER_TEMP}/zelium-relink-targets.txt"
+        cat "${RUNNER_TEMP}/zelium-relink-targets.txt"
+
+    # As untrusted code, like every build step (zelium's `cache run`, without the remote cache):
+    # only the links run, siso --offline.
+    - name: Link without the ThinLTO cache
+      shell: bash
+      env:
+        _ci_step: relink
+        _runner_environment: ${{ runner.environment }}
+      run: |
+        _relink_targets_file="${RUNNER_TEMP}/zelium-relink-targets.txt"
+        export _relink_targets_file
+        python3 "$ZELIUM_CI/zelium_ci" cache run --platform macos --mode off \
+          --cwd "$GITHUB_WORKSPACE" -- bash ./.github/scripts/build.sh
+
+    - name: Compare
+      id: verdict
+      if: ${{ !cancelled() && steps.aside.outcome == 'success' }}
+      shell: bash
+      run: |
+        python3 "$ZELIUM_CI/zelium_ci" thinlto verdict --platform macos \
+          "${RUNNER_TEMP}/zelium-thinlto-check" build/src/out/Default \
+          | tee "${RUNNER_TEMP}/zelium-thinlto-verdict.txt"
+        {
+          echo "### ThinLTO cache check"
+          echo ""
+          echo '```'
+          cat "${RUNNER_TEMP}/zelium-thinlto-verdict.txt"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
