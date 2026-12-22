@@ -238,6 +238,13 @@ compile_warm() {
             "${_build_dir}/warm-targets.json")
     total="$(wc -l < "${_build_dir}/warm-targets.txt" | tr -d ' ')"
 
+    # Start with the chunks the first job may never have reached. The signed
+    # manifest from that job supplies hits for previously completed targets.
+    if [ "${_warm_resume:-false}" = true ]; then
+        tail -r "${_build_dir}/warm-targets.txt" > "${_build_dir}/reversed.txt"
+        mv "${_build_dir}/reversed.txt" "${_build_dir}/warm-targets.txt"
+    fi
+
     _warm_status=completed
     _warm_runs=0
     _warm_failed_runs=0

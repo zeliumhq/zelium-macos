@@ -3,12 +3,17 @@ name: Check the cache's manifests
 # Starts the remote compile cache exactly as a build part does (zelium's `cache run --platform
 # macos`, read mode) around a command that compiles nothing: shows whether a slot's manifest and,
 # with warm-key, the cache warm-up's manifests for that Helium verify and load. A dry run of the
-# official build's cache path, and a check before building on a warm-up. It runs on Linux: the
-# check is the same there, and compiles nothing.
+# official build's cache path, and a check before building on a warm-up.
+# Choose a build runner to check its network path.
 
 on:
   workflow_dispatch:
     inputs:
+      runner:
+        description: "Runner whose connection to the cache to check"
+        type: choice
+        options: [ubuntu-latest, macos-26-intel, macos-26]
+        default: ubuntu-latest
       slot:
         description: "The build's manifest slot"
         type: choice
@@ -35,7 +40,8 @@ defaults:
 jobs:
   check:
     name: Load the manifests
-    runs-on: ubuntu-latest
+    if: contains(fromJSON('["ubuntu-latest","macos-26-intel","macos-26"]'), inputs.runner)
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -90,4 +96,10 @@ jobs:
           MODE: ${{ steps.cache.outputs.cache-mode }}
         run: |
           echo "::error::reapi-trust-proxy did not start in read mode ('${MODE}'; see above)"
+          exit 1
+
+      - name: Require verified warm-up manifests when requested
+        if: inputs.warm-key != '' && (!steps.cache.outputs.warm-manifests || steps.cache.outputs.warm-manifests == '0')
+        run: |
+          echo "::error::No verified manifests for the requested warm-up"
           exit 1

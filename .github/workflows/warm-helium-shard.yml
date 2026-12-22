@@ -25,6 +25,10 @@ defaults:
 on:
   workflow_call:
     inputs:
+      resume:
+        description: "Start at the other end of a shard that ran out of time"
+        type: boolean
+        default: false
       shard:
         description: "This shard's number, 1 to shards"
         required: true
@@ -74,7 +78,7 @@ env:
     ${{ format('mac-{0}-official{1}.helium-{2}.shard-{3}', inputs.arch,
     (vars.ZELIUM_CACHE_MIN_EPOCH != '' && vars.ZELIUM_CACHE_MIN_EPOCH != '0') &&
     format('_e{0}', vars.ZELIUM_CACHE_MIN_EPOCH) || '', inputs.warm-key, inputs.shard) }}
-  MANIFEST_ARTIFACT: zelium-cache-manifest-shard-${{ inputs.shard }}
+  MANIFEST_ARTIFACT: zelium-cache-manifest-shard-${{ inputs.shard }}${{ inputs.resume && '-resume' || '' }}
 
 jobs:
   compile:
@@ -188,6 +192,7 @@ jobs:
         id: build
         env:
           _ci_step: build-warm
+          _warm_resume: ${{ inputs.resume }}
           _warm_shard: ${{ inputs.shard }}
           _warm_shards: ${{ inputs.shards }}
           _runner_environment: ${{ runner.environment }}
@@ -208,6 +213,15 @@ jobs:
             --stats-out "${RUNNER_TEMP}/warm-proxy-stats.json" \
             --address-env _reapi_address --mode-env _reapi --forward-output status \
             --cwd "$GITHUB_WORKSPACE" -- bash ./.github/scripts/build.sh
+
+      - name: Report the second pass
+        if: inputs.resume
+        env:
+          STATUS: ${{ steps.build.outputs.status }}
+        run: |
+          if [ "$STATUS" = timeout ]; then
+            echo "::warning::The second pass timed out. This shard is still partial."
+          fi
 
       - name: Upload the cache manifest
         id: manifest-upload
@@ -263,7 +277,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/upload-artifact
         with:
-          name: warm-stats-shard-${{ inputs.shard }}
+          name: ${{ inputs.resume && 'resume' || 'warm' }}-stats-shard-${{ inputs.shard }}
           path: ${{ runner.temp }}/warm-stats/
           if-no-files-found: ignore
           retention-days: 14

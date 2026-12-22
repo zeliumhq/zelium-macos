@@ -298,6 +298,12 @@ gh attestation verify ac.zst --repo zeliumhq/zelium-macos \
     --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
+After the first pass, the summary schedules just the shards that reported a timeout for one
+more pass. They start at the other end of the target list and load the first pass's manifest
+with the same verification as before. A second timeout leaves a partial cache and a warning.
+Use `cache-check.yml` with the warm-up key and the build's runner label to check the network
+path and manifest verification without starting another compile.
+
 ### ThinLTO cache
 
 The official build links the app's framework and its helpers with ThinLTO, and lld keeps the

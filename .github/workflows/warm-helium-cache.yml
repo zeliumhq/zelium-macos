@@ -301,7 +301,7 @@ jobs:
         with:
           name: build-cache-${{ env.ARCH }}
           path: ${{ runner.temp }}/zelium-tree-out/
-          retention-days: 1
+          retention-days: 2
           compression-level: 0
 
   shard:
@@ -332,7 +332,9 @@ jobs:
       ZELIUM_CACHE_CLIENT_KEY: ${{ secrets.ZELIUM_CACHE_CLIENT_KEY }}
 
   summary:
-    name: Summary
+    name: First pass summary
+    outputs:
+      resume: ${{ steps.report.outputs.resume }}
     needs: [check, prep, shard]
     if: ${{ !cancelled() && needs.prep.result == 'success' }}
     runs-on: ubuntu-latest
@@ -357,7 +359,9 @@ jobs:
           merge-multiple: "true"
 
       - name: Sum up
+        id: report
         env:
+          SHARDS: ${{ needs.check.outputs.shards }}
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ needs.prep.outputs.key }}
         run: |
@@ -411,14 +415,55 @@ jobs:
           else:
               print("\nNo shard reported its numbers.")
           print()
+          # Reports are untrusted. Only existing shard numbers can be scheduled, once each.
+          allowed = range(1, int(os.environ["SHARDS"]) + 1)
+          resume = sorted({r["shard"] for r in rows if type(r["shard"]) is int
+                           and r["shard"] in allowed and isinstance(r.get("compile"), dict)
+                           and r["compile"].get("status") == "timeout"})
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print("resume=" + json.dumps(resume), file=out)
+          if resume:
+              print("Second pass requested for shards " + ", ".join(map(str, resume)))
           EOF
 
+  # One more pass over timed-out shards. Reuse the same prepared tree and signed slots.
+  resume:
+    name: Resume shard ${{ matrix.shard }}
+    needs: [check, prep, shard, summary]
+    if: needs.summary.outputs.resume != '' && needs.summary.outputs.resume != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.summary.outputs.resume) }}
+    uses: ./.github/workflows/warm-helium-shard.yml
+    # The most any of its jobs gets: only its publish job (GitHub-hosted, no build code) signs.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    with:
+      resume: true
+      shard: ${{ matrix.shard }}
+      shards: ${{ fromJSON(needs.check.outputs.shards) }}
+      arch: ${{ inputs.arch }}
+      runs-on: ${{ inputs.runner }}
+      xcode: ${{ needs.prep.outputs.xcode }}
+      warm-key: ${{ needs.prep.outputs.key }}
+      tree-sha256: ${{ needs.prep.outputs.tree-sha256 }}
+    secrets:
+      ZELIUM_CACHE_ENDPOINT: ${{ secrets.ZELIUM_CACHE_ENDPOINT }}
+      ZELIUM_CACHE_CA_CERT: ${{ secrets.ZELIUM_CACHE_CA_CERT }}
+      ZELIUM_CACHE_CLIENT_CERT: ${{ secrets.ZELIUM_CACHE_CLIENT_CERT }}
+      ZELIUM_CACHE_CLIENT_KEY: ${{ secrets.ZELIUM_CACHE_CLIENT_KEY }}
+
   # Once every shard succeeded; until then "Re-run failed jobs" can run a shard again (the tree is
-  # kept for a day).
+  # kept for two days).
   cleanup:
     name: Delete the tree
-    needs: [prep, shard]
-    if: ${{ !cancelled() && needs.prep.result == 'success' && needs.shard.result == 'success' }}
+    needs: [prep, shard, summary, resume]
+    if: >-
+      ${{ !cancelled() && needs.prep.result == 'success' && needs.shard.result == 'success' &&
+      needs.summary.result == 'success' && (needs.resume.result == 'success' || needs.resume.result == 'skipped') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

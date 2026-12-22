@@ -22,6 +22,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -492,6 +493,25 @@ class WorkflowTest(unittest.TestCase):
         warm = jobs((WORKFLOWS / 'warm-helium-cache.yml').read_text())
         self.assertIn('imputnet/helium-macos/releases/tags/', warm['check'])
         self.assertIn('xcode: ${{ needs.prep.outputs.xcode }}', warm['shard'])
+
+    def test_resume_only_timed_out_shards(self):
+        warm = jobs((WORKFLOWS / 'warm-helium-cache.yml').read_text())
+        self.assertIn('fromJSON(needs.summary.outputs.resume)', warm['resume'])
+        self.assertIn('resume: true', warm['resume'])
+        self.assertIn('needs: [prep, shard, summary, resume]', warm['cleanup'])
+        report = warm['summary'].split("<<'EOF'", 1)[1].split('\n', 1)[1].split('\n          EOF')[0]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            out = path / 'out'
+            env = dict(os.environ, GITHUB_OUTPUT=str(out), KEY='test', SHARDS='4')
+            for n, status in [(1, 'completed'), (2, 'timeout'), (3, 'failed'), (4, 'timeout'),
+                              (5, 'timeout'), (True, 'timeout')]:
+                (path / f'shard-{n}.json').write_text(json.dumps(
+                    {'shard': n, 'compile': {'status': status}}))
+            subprocess.run([sys.executable, '-', temp, str(path / 'jobs.tsv')],
+                           input=textwrap.dedent(report), text=True, env=env,
+                           stdout=subprocess.PIPE, check=True)
+            self.assertEqual(out.read_text().strip(), 'resume=[2, 4]')
 
     def test_spike_is_kept(self):
         text = (WORKFLOWS / 'spike.yml').read_text()
