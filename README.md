@@ -285,8 +285,8 @@ modules stay off, since the cache's keys are made without them.
 `warm-helium-cache.yml` (input `helium-tag`, a published release of imputnet/helium-macos, and
 the architecture; runs on `main` only) prepares the tree as the official build would with the
 pinned zelium on that release, zelium's patches applied file by file at `--fuzz=0`, and compiles
-it in parallel GitHub-hosted shards (8 by default, up to 16; GitHub's Free, Pro and Team plans
-run at most 5 macOS jobs of an account at a time). Each shard uses the Xcode that the tree was
+it in GitHub-hosted shards (8 by default, up to 16). At most four run together to leave room
+for the build. Each shard uses the Xcode that the tree was
 prepared with, and its manifest goes to its own slot,
 `mac-<arch>-official.helium-<version>-<commit>.shard-<n>` (`<commit>`: 12 hex digits of the
 `helium-chromium` commit), attested by `warm-helium-shard.yml` on `main`. An official build of
@@ -301,6 +301,8 @@ gh attestation verify ac.zst --repo zeliumhq/zelium-macos \
 After the first pass, the summary schedules just the shards that reported a timeout for one
 more pass. They start at the other end of the target list and load the first pass's manifest
 with the same verification as before. A second timeout leaves a partial cache and a warning.
+For an earlier partial warm-up, select `finish-partial` with the original tag, architecture
+and shard count to run just the second pass over all shards.
 Use `cache-check.yml` with the warm-up key and the build's runner label to check the network
 path and manifest verification without starting another compile.
 

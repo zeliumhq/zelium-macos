@@ -33,11 +33,14 @@ on:
         default: arm64
       shards:
         description: >-
-          How many parallel jobs to split the compiles into, 1 to 16. GitHub's Free, Pro and
-          Team plans run at most 5 macOS jobs of an account at a time; more shards just wait
+          How many shards to split the compiles into, 1 to 16. At most four run together
         required: false
         type: number
         default: 8
+      finish-partial:
+        description: "Run just the second pass for a previous partial warm-up with the same tag, architecture and shard count"
+        type: boolean
+        default: false
       runner:
         description: "GitHub-hosted runner of the jobs that prepare and compile"
         type: choice
@@ -309,6 +312,7 @@ jobs:
     needs: [check, prep]
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         shard: ${{ fromJSON(needs.check.outputs.matrix) }}
     uses: ./.github/workflows/warm-helium-shard.yml
@@ -318,6 +322,7 @@ jobs:
       id-token: write
       attestations: write
     with:
+      resume: ${{ inputs.finish-partial }}
       shard: ${{ matrix.shard }}
       shards: ${{ fromJSON(needs.check.outputs.shards) }}
       arch: ${{ inputs.arch }}
@@ -332,7 +337,7 @@ jobs:
       ZELIUM_CACHE_CLIENT_KEY: ${{ secrets.ZELIUM_CACHE_CLIENT_KEY }}
 
   summary:
-    name: First pass summary
+    name: Shard summary
     outputs:
       resume: ${{ steps.report.outputs.resume }}
     needs: [check, prep, shard]
@@ -354,7 +359,7 @@ jobs:
         continue-on-error: true
         uses: ./.github/actions/download-artifact
         with:
-          pattern: warm-stats-shard-*
+          pattern: ${{ inputs.finish-partial && 'resume' || 'warm' }}-stats-shard-*
           path: ${{ runner.temp }}/warm-stats
           merge-multiple: "true"
 
@@ -362,6 +367,7 @@ jobs:
         id: report
         env:
           SHARDS: ${{ needs.check.outputs.shards }}
+          FINISH: ${{ inputs.finish-partial }}
           GH_TOKEN: ${{ github.token }}
           KEY: ${{ needs.prep.outputs.key }}
         run: |
@@ -422,7 +428,7 @@ jobs:
                            and r["compile"].get("status") == "timeout"})
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               print("resume=" + json.dumps(resume), file=out)
-          if resume:
+          if resume and os.environ.get("FINISH") != "true":
               print("Second pass requested for shards " + ", ".join(map(str, resume)))
           EOF
 
@@ -430,9 +436,10 @@ jobs:
   resume:
     name: Resume shard ${{ matrix.shard }}
     needs: [check, prep, shard, summary]
-    if: needs.summary.outputs.resume != '' && needs.summary.outputs.resume != '[]'
+    if: ${{ !inputs.finish-partial && needs.summary.outputs.resume != '' && needs.summary.outputs.resume != '[]' }}
     strategy:
       fail-fast: false
+      max-parallel: 4
       matrix:
         shard: ${{ fromJSON(needs.summary.outputs.resume) }}
     uses: ./.github/workflows/warm-helium-shard.yml

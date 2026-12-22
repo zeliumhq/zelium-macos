@@ -63,7 +63,7 @@ jobs:
   # every run: block of the composite actions.
   test-macos:
     name: Python unit tests (macOS, bash 3.2)
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
