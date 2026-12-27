@@ -62,7 +62,7 @@ inputs:
     description: >-
       The remote compile cache: 'off', 'read' or 'write'. Anything but 'off' also makes part 1
       prepare the tree with use_remoteexec=true, which siso needs to look compiles up in a cache;
-      a compile that runs without the cache then builds locally. Only main's builds on a
+      repro keeps the same GN args but runs siso offline. Only main's builds on a
       GitHub-hosted runner write (`cache run` reads only otherwise)
     required: false
     default: "off"
@@ -225,7 +225,7 @@ runs:
         _ci_step: prepare
         _with_pgo: ${{ inputs.pgo }}
         _runner_environment: ${{ runner.environment }}
-        _use_remoteexec: ${{ inputs.cache != 'off' }}
+        _use_remoteexec: ${{ inputs.cache != 'off' || contains(inputs.cache-slot, '-repro') }}
       run: |
         python3 "$ZELIUM_CI/zelium_ci" cache run --platform macos --mode off \
           --cwd "$GITHUB_WORKSPACE" -- bash ./.github/scripts/build.sh
@@ -332,7 +332,7 @@ runs:
         _ci_step: build
         _gha_final: ${{ inputs.final }}
         _runner_environment: ${{ runner.environment }}
-        _use_remoteexec: ${{ inputs.cache != 'off' }}
+        _use_remoteexec: ${{ inputs.cache != 'off' || contains(inputs.cache-slot, '-repro') }}
         HELIUM_KEY: ${{ steps.helium.outputs.key }}
         ZELIUM_THINLTO_SLOT: ${{ steps.thinlto-plan.outputs.slot }}
         ZELIUM_THINLTO_ARCHIVE: ${{ steps.thinlto-plan.outputs.out }}
@@ -439,8 +439,7 @@ runs:
         fi
         echo "keep-tree=${here}" >> "$GITHUB_OUTPUT"
 
-    # The whole tree, unless only the package job reads it: a completed release build whose link
-    # no thinlto_check job compares.
+    # Only a later build part or a separate link comparison needs the full tree.
     - name: Export the build tree
       shell: bash
       env:

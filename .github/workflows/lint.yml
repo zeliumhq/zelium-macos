@@ -50,7 +50,7 @@ jobs:
       # other workflows and actions: change chain.py and write it again, never edit it here.
       - name: build-parts.yml is chain.py's
         run: >-
-          python3 "$ZELIUM_CI/zelium_ci" chain --platform macos
+          python3 "$ZELIUM_CI/zelium_ci" chain --platform macos --jobs 14
           --output .github/workflows/build-parts.yml
           --pins '.github/workflows/*.yml' --pins '.github/actions/*/action.yml' --check
 

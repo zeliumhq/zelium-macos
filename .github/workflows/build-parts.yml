@@ -2,7 +2,7 @@
 # ci/zelium_ci/chain.py there and write this again, not this file.
 name: Build (chained jobs)
 
-# The build in 8 parts of up to 6 hours that hand the tree on as an artifact; chain.py says
+# The build in 14 parts of up to 6 hours that hand the tree on as an artifact; chain.py says
 # who may do what. build_part_N, thinlto_check, package and smoke run the build's code; setup,
 # cache_part_N, thinlto, gate, gpg_sign and attest run zelium's CI package, of the pinned
 # submodule, which setup checks is on zelium's main. Every job runs on a GitHub-hosted runner:
@@ -226,7 +226,7 @@ jobs:
         id: build
         with:
           part: ${{ env.ZELIUM_PART }}
-          final: ${{ env.ZELIUM_PART == '8' }}
+          final: ${{ env.ZELIUM_PART == '14' }}
           zelium-ref: ${{ inputs.zelium-ref }}
           pgo: ${{ inputs.pgo }}
           tree-sha256: ${{ join(needs.*.outputs.tree-sha256, '') }}
@@ -526,12 +526,186 @@ jobs:
       ZELIUM_PART: "8"
     steps: *sign-manifest
 
+  build_part_9:
+    name: Build, part 9
+    needs: [setup, build_part_8, cache_part_8]
+    if: >-
+      !cancelled() && needs.build_part_8.result == 'success' &&
+      needs.build_part_8.outputs.status == 'running'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 360
+    env:
+      ZELIUM_PART: "9"
+    outputs: *part-outputs
+    steps: *part-steps
+
+  cache_part_9:
+    name: Publish the cache manifest, part 9
+    needs: [setup, build_part_9]
+    if: >-
+      !cancelled() && needs.build_part_9.outputs.manifest-sha256 != '' &&
+      inputs.use-cache && inputs.zelium-ref == '' && !inputs.repro &&
+      github.ref == 'refs/heads/main' && needs.setup.outputs.trusted-zelium == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: cache-write
+    continue-on-error: true
+    permissions: *sign
+    env:
+      ZELIUM_PART: "9"
+    steps: *sign-manifest
+
+  build_part_10:
+    name: Build, part 10
+    needs: [setup, build_part_9, cache_part_9]
+    if: >-
+      !cancelled() && needs.build_part_9.result == 'success' &&
+      needs.build_part_9.outputs.status == 'running'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 360
+    env:
+      ZELIUM_PART: "10"
+    outputs: *part-outputs
+    steps: *part-steps
+
+  cache_part_10:
+    name: Publish the cache manifest, part 10
+    needs: [setup, build_part_10]
+    if: >-
+      !cancelled() && needs.build_part_10.outputs.manifest-sha256 != '' &&
+      inputs.use-cache && inputs.zelium-ref == '' && !inputs.repro &&
+      github.ref == 'refs/heads/main' && needs.setup.outputs.trusted-zelium == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: cache-write
+    continue-on-error: true
+    permissions: *sign
+    env:
+      ZELIUM_PART: "10"
+    steps: *sign-manifest
+
+  build_part_11:
+    name: Build, part 11
+    needs: [setup, build_part_10, cache_part_10]
+    if: >-
+      !cancelled() && needs.build_part_10.result == 'success' &&
+      needs.build_part_10.outputs.status == 'running'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 360
+    env:
+      ZELIUM_PART: "11"
+    outputs: *part-outputs
+    steps: *part-steps
+
+  cache_part_11:
+    name: Publish the cache manifest, part 11
+    needs: [setup, build_part_11]
+    if: >-
+      !cancelled() && needs.build_part_11.outputs.manifest-sha256 != '' &&
+      inputs.use-cache && inputs.zelium-ref == '' && !inputs.repro &&
+      github.ref == 'refs/heads/main' && needs.setup.outputs.trusted-zelium == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: cache-write
+    continue-on-error: true
+    permissions: *sign
+    env:
+      ZELIUM_PART: "11"
+    steps: *sign-manifest
+
+  build_part_12:
+    name: Build, part 12
+    needs: [setup, build_part_11, cache_part_11]
+    if: >-
+      !cancelled() && needs.build_part_11.result == 'success' &&
+      needs.build_part_11.outputs.status == 'running'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 360
+    env:
+      ZELIUM_PART: "12"
+    outputs: *part-outputs
+    steps: *part-steps
+
+  cache_part_12:
+    name: Publish the cache manifest, part 12
+    needs: [setup, build_part_12]
+    if: >-
+      !cancelled() && needs.build_part_12.outputs.manifest-sha256 != '' &&
+      inputs.use-cache && inputs.zelium-ref == '' && !inputs.repro &&
+      github.ref == 'refs/heads/main' && needs.setup.outputs.trusted-zelium == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: cache-write
+    continue-on-error: true
+    permissions: *sign
+    env:
+      ZELIUM_PART: "12"
+    steps: *sign-manifest
+
+  build_part_13:
+    name: Build, part 13
+    needs: [setup, build_part_12, cache_part_12]
+    if: >-
+      !cancelled() && needs.build_part_12.result == 'success' &&
+      needs.build_part_12.outputs.status == 'running'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 360
+    env:
+      ZELIUM_PART: "13"
+    outputs: *part-outputs
+    steps: *part-steps
+
+  cache_part_13:
+    name: Publish the cache manifest, part 13
+    needs: [setup, build_part_13]
+    if: >-
+      !cancelled() && needs.build_part_13.outputs.manifest-sha256 != '' &&
+      inputs.use-cache && inputs.zelium-ref == '' && !inputs.repro &&
+      github.ref == 'refs/heads/main' && needs.setup.outputs.trusted-zelium == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: cache-write
+    continue-on-error: true
+    permissions: *sign
+    env:
+      ZELIUM_PART: "13"
+    steps: *sign-manifest
+
+  build_part_14:
+    name: Build, part 14
+    needs: [setup, build_part_13, cache_part_13]
+    if: >-
+      !cancelled() && needs.build_part_13.result == 'success' &&
+      needs.build_part_13.outputs.status == 'running'
+    runs-on: ${{ inputs.runs-on }}
+    timeout-minutes: 360
+    env:
+      ZELIUM_PART: "14"
+    outputs: *part-outputs
+    steps: *part-steps
+
+  cache_part_14:
+    name: Publish the cache manifest, part 14
+    needs: [setup, build_part_14]
+    if: >-
+      !cancelled() && needs.build_part_14.outputs.manifest-sha256 != '' &&
+      inputs.use-cache && inputs.zelium-ref == '' && !inputs.repro &&
+      github.ref == 'refs/heads/main' && needs.setup.outputs.trusted-zelium == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: cache-write
+    continue-on-error: true
+    permissions: *sign
+    env:
+      ZELIUM_PART: "14"
+    steps: *sign-manifest
+
   # Only when the part that linked had no time to compare: a fresh runner links the app's
   # binaries again without the ThinLTO cache, when the build linked with a restored one and the
   # plan wants it checked.
   thinlto_check:
     name: Link without the ThinLTO cache
-    needs: [setup, build_part_1, build_part_2, build_part_3, build_part_4, build_part_5, build_part_6, build_part_7, build_part_8]
+    needs: [setup, build_part_1, build_part_2, build_part_3, build_part_4, build_part_5, build_part_6, build_part_7, build_part_8, build_part_9, build_part_10, build_part_11, build_part_12, build_part_13, build_part_14]
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure') &&
       contains(needs.*.outputs.status, 'completed') && needs.setup.outputs.check == 'true' &&
@@ -548,7 +722,10 @@ jobs:
         id: check
         with:
           tree-sha256: >-
-            ${{ needs.build_part_8.outputs.tree-sha256 || needs.build_part_7.outputs.tree-sha256
+            ${{ needs.build_part_14.outputs.tree-sha256 || needs.build_part_13.outputs.tree-sha256
+            || needs.build_part_12.outputs.tree-sha256 || needs.build_part_11.outputs.tree-sha256
+            || needs.build_part_10.outputs.tree-sha256 || needs.build_part_9.outputs.tree-sha256
+            || needs.build_part_8.outputs.tree-sha256 || needs.build_part_7.outputs.tree-sha256
             || needs.build_part_6.outputs.tree-sha256 || needs.build_part_5.outputs.tree-sha256
             || needs.build_part_4.outputs.tree-sha256 || needs.build_part_3.outputs.tree-sha256
             || needs.build_part_2.outputs.tree-sha256 || needs.build_part_1.outputs.tree-sha256 }}
@@ -558,7 +735,7 @@ jobs:
   # uploads.
   package:
     name: Package
-    needs: [build_part_1, build_part_2, build_part_3, build_part_4, build_part_5, build_part_6, build_part_7, build_part_8]
+    needs: [build_part_1, build_part_2, build_part_3, build_part_4, build_part_5, build_part_6, build_part_7, build_part_8, build_part_9, build_part_10, build_part_11, build_part_12, build_part_13, build_part_14]
     if: >-
       !cancelled() && !contains(needs.*.result, 'failure') &&
       contains(needs.*.outputs.status, 'completed')
@@ -575,7 +752,10 @@ jobs:
         id: package
         with:
           tree-sha256: >-
-            ${{ needs.build_part_8.outputs.tree-sha256 || needs.build_part_7.outputs.tree-sha256
+            ${{ needs.build_part_14.outputs.tree-sha256 || needs.build_part_13.outputs.tree-sha256
+            || needs.build_part_12.outputs.tree-sha256 || needs.build_part_11.outputs.tree-sha256
+            || needs.build_part_10.outputs.tree-sha256 || needs.build_part_9.outputs.tree-sha256
+            || needs.build_part_8.outputs.tree-sha256 || needs.build_part_7.outputs.tree-sha256
             || needs.build_part_6.outputs.tree-sha256 || needs.build_part_5.outputs.tree-sha256
             || needs.build_part_4.outputs.tree-sha256 || needs.build_part_3.outputs.tree-sha256
             || needs.build_part_2.outputs.tree-sha256 || needs.build_part_1.outputs.tree-sha256 }}
@@ -616,7 +796,7 @@ jobs:
   # that, for any build; only a release fails here.
   gate:
     name: Check the ThinLTO link
-    needs: [build_part_1, build_part_2, build_part_3, build_part_4, build_part_5, build_part_6, build_part_7, build_part_8, thinlto_check, package]
+    needs: [build_part_1, build_part_2, build_part_3, build_part_4, build_part_5, build_part_6, build_part_7, build_part_8, build_part_9, build_part_10, build_part_11, build_part_12, build_part_13, build_part_14, thinlto_check, package]
     if: >-
       !cancelled() && needs.package.result == 'success'
     runs-on: ubuntu-latest
@@ -742,7 +922,7 @@ jobs:
   # restored cache this run checked. `thinlto plan` counts the two verdict steps in earlier runs.
   thinlto:
     name: Publish the ThinLTO cache
-    needs: [setup, build_part_1, build_part_2, build_part_3, build_part_4, build_part_5, build_part_6, build_part_7, build_part_8, thinlto_check]
+    needs: [setup, build_part_1, build_part_2, build_part_3, build_part_4, build_part_5, build_part_6, build_part_7, build_part_8, build_part_9, build_part_10, build_part_11, build_part_12, build_part_13, build_part_14, thinlto_check]
     if: >-
       !cancelled() && inputs.use-cache && inputs.zelium-ref == '' && !inputs.repro &&
       github.ref == 'refs/heads/main' && needs.setup.outputs.trusted-zelium == 'true' &&

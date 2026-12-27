@@ -35,7 +35,8 @@ on:
         description: >-
           Link the app again without the ThinLTO cache and compare (README.md, "ThinLTO cache"),
           if the build linked with a restored one. auto: until three checks in a row passed,
-          then weekly
+          then weekly for ordinary builds. A release always checks a restored cache. Choose
+          never for one cold link in a release or release check
         type: choice
         options: [auto, always, never]
         default: auto
@@ -74,7 +75,8 @@ jobs:
   # outputs. Each call smoke-tests its disk image as soon as it is there (smoke: true), on a
   # runner of the image's architecture, and fails when the smoke test does. A release build
   # links cold where no ThinLTO cache check can vouch for a restored cache: without the cache,
-  # and off main, whose builds never check (build-parts.yml's setup job plans the check).
+  # off main or with an explicit request to skip the second link. A repro build gets no
+  # cache credentials and no signing key, even if other inputs ask for them.
   parts_arm64:
     name: Build arm64 (chained jobs)
     if: inputs.arch == 'arm64' || inputs.arch == 'both'
@@ -83,12 +85,12 @@ jobs:
     # cache, and the GPG key only a build that may be released: build-parts.yml hands it to its
     # gpg_sign job alone, in the environment release, which runs no build code.
     secrets:
-      GPG_PRIVATE_KEY: ${{ inputs.release-build && !inputs.release-check && secrets.GPG_PRIVATE_KEY || '' }}
-      GPG_PASSPHRASE: ${{ inputs.release-build && !inputs.release-check && secrets.GPG_PASSPHRASE || '' }}
-      ZELIUM_CACHE_ENDPOINT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_ENDPOINT || '' }}
-      ZELIUM_CACHE_CA_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CA_CERT || '' }}
-      ZELIUM_CACHE_CLIENT_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CLIENT_CERT || '' }}
-      ZELIUM_CACHE_CLIENT_KEY: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CLIENT_KEY || '' }}
+      GPG_PRIVATE_KEY: ${{ inputs.release-build && !inputs.release-check && !inputs.repro && secrets.GPG_PRIVATE_KEY || '' }}
+      GPG_PASSPHRASE: ${{ inputs.release-build && !inputs.release-check && !inputs.repro && secrets.GPG_PASSPHRASE || '' }}
+      ZELIUM_CACHE_ENDPOINT: ${{ inputs.cache && inputs.zelium-ref == '' && !inputs.repro && secrets.ZELIUM_CACHE_ENDPOINT || '' }}
+      ZELIUM_CACHE_CA_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && !inputs.repro && secrets.ZELIUM_CACHE_CA_CERT || '' }}
+      ZELIUM_CACHE_CLIENT_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && !inputs.repro && secrets.ZELIUM_CACHE_CLIENT_CERT || '' }}
+      ZELIUM_CACHE_CLIENT_KEY: ${{ inputs.cache && inputs.zelium-ref == '' && !inputs.repro && secrets.ZELIUM_CACHE_CLIENT_KEY || '' }}
     # The most any of its jobs gets: build-parts.yml grants id-token and attestations: write only
     # to its jobs that run no build code (cache_part_N, thinlto, attest), actions: write only to
     # its cleanup job and actions: read to its setup job; the build jobs get contents and
@@ -103,12 +105,12 @@ jobs:
       runs-on: ${{ inputs.runner }}
       zelium-ref: ${{ inputs.zelium-ref }}
       pgo: ${{ inputs.pgo }}
-      use-cache: ${{ inputs.cache }}
+      use-cache: ${{ inputs.cache && !inputs.repro }}
       thinlto-check: ${{ inputs.thinlto-check }}
-      release-build: ${{ inputs.release-build }}
+      release-build: ${{ inputs.release-build && !inputs.repro }}
       cold-link: >-
         ${{ inputs.repro || ((inputs.release-build || inputs.release-check) &&
-            (!inputs.cache || github.ref != 'refs/heads/main')) }}
+            (inputs.thinlto-check == 'never' || !inputs.cache || github.ref != 'refs/heads/main')) }}
       release-check: ${{ inputs.release-check }}
       repro: ${{ inputs.repro }}
       smoke: true
@@ -119,12 +121,12 @@ jobs:
     uses: ./.github/workflows/build-parts.yml
     # As parts_arm64.
     secrets:
-      GPG_PRIVATE_KEY: ${{ inputs.release-build && !inputs.release-check && secrets.GPG_PRIVATE_KEY || '' }}
-      GPG_PASSPHRASE: ${{ inputs.release-build && !inputs.release-check && secrets.GPG_PASSPHRASE || '' }}
-      ZELIUM_CACHE_ENDPOINT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_ENDPOINT || '' }}
-      ZELIUM_CACHE_CA_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CA_CERT || '' }}
-      ZELIUM_CACHE_CLIENT_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CLIENT_CERT || '' }}
-      ZELIUM_CACHE_CLIENT_KEY: ${{ inputs.cache && inputs.zelium-ref == '' && secrets.ZELIUM_CACHE_CLIENT_KEY || '' }}
+      GPG_PRIVATE_KEY: ${{ inputs.release-build && !inputs.release-check && !inputs.repro && secrets.GPG_PRIVATE_KEY || '' }}
+      GPG_PASSPHRASE: ${{ inputs.release-build && !inputs.release-check && !inputs.repro && secrets.GPG_PASSPHRASE || '' }}
+      ZELIUM_CACHE_ENDPOINT: ${{ inputs.cache && inputs.zelium-ref == '' && !inputs.repro && secrets.ZELIUM_CACHE_ENDPOINT || '' }}
+      ZELIUM_CACHE_CA_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && !inputs.repro && secrets.ZELIUM_CACHE_CA_CERT || '' }}
+      ZELIUM_CACHE_CLIENT_CERT: ${{ inputs.cache && inputs.zelium-ref == '' && !inputs.repro && secrets.ZELIUM_CACHE_CLIENT_CERT || '' }}
+      ZELIUM_CACHE_CLIENT_KEY: ${{ inputs.cache && inputs.zelium-ref == '' && !inputs.repro && secrets.ZELIUM_CACHE_CLIENT_KEY || '' }}
     permissions:
       contents: read
       actions: write
@@ -135,12 +137,12 @@ jobs:
       runs-on: ${{ inputs.runner }}
       zelium-ref: ${{ inputs.zelium-ref }}
       pgo: ${{ inputs.pgo }}
-      use-cache: ${{ inputs.cache }}
+      use-cache: ${{ inputs.cache && !inputs.repro }}
       thinlto-check: ${{ inputs.thinlto-check }}
-      release-build: ${{ inputs.release-build }}
+      release-build: ${{ inputs.release-build && !inputs.repro }}
       cold-link: >-
         ${{ inputs.repro || ((inputs.release-build || inputs.release-check) &&
-            (!inputs.cache || github.ref != 'refs/heads/main')) }}
+            (inputs.thinlto-check == 'never' || !inputs.cache || github.ref != 'refs/heads/main')) }}
       release-check: ${{ inputs.release-check }}
       repro: ${{ inputs.repro }}
       smoke: true

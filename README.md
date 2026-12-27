@@ -103,7 +103,7 @@ xattr -dr com.apple.quarantine /Applications/Zelium.app
 | Workflow | What it does |
 |---|---|
 | `build.yml` | The build, run by hand: architectures, runner, PGO, remote cache, release or not (below) |
-| `build-parts.yml` | Called by `build.yml` once per architecture: a plan, eight chained build jobs of up to 6 h (the first prepares the tree before it compiles), the [ThinLTO cache](#thinlto-cache) check when it is due and the last part had no time for it, the package job, the [smoke test](#smoke-test), and the jobs that attest and sign. Written by zelium's `chain --platform macos` (`ci/zelium_ci/chain.py` in zelium), which `lint.yml` checks: change it there, not here |
+| `build-parts.yml` | Called by `build.yml` once per architecture: a plan, up to fourteen chained build jobs of up to 6 h (the first prepares the tree before it compiles), the [ThinLTO cache](#thinlto-cache) check when it is due and the last part had no time for it, the package job, the [smoke test](#smoke-test), and the jobs that attest and sign. Written by zelium's `chain --platform macos --jobs 14` (`ci/zelium_ci/chain.py` in zelium), which `lint.yml` checks: change it there, not here |
 | `warm-helium-cache.yml` | Fills the remote cache for a new Helium release before zelium is ported to it: [below](#cache-warm-up-for-a-new-helium) |
 | `warm-helium-shard.yml` | Called by `warm-helium-cache.yml`: one shard's compiles, and the job that attests and publishes its manifest |
 | `cache-check.yml` | Starts and stops the remote cache as a build part would, without compiling: whether a slot's manifest (and a warm-up's) verifies and loads |
@@ -126,9 +126,11 @@ reported) and the next job carries on. Every job runs on a GitHub-hosted runner.
 - `cache`: the [remote compile cache](#build-cache-and-verifying-releases) (on by default). Off
   builds without any cache.
 - `thinlto-check`: `auto`, `always` or `never` ([ThinLTO cache](#thinlto-cache)).
-- `repro`: build from nothing in a read-only slot of its own, never released: its images,
-  compared with those of a cached build of the same commit, show whether the build is
-  reproducible.
+- `repro`: build from scratch without cache credentials or a signing key. Keep the cached
+  build's GN configuration but run siso offline, with no warm-up, compile cache or restored
+  ThinLTO objects. The build stops after the first part that finishes compilation, with extra
+  parts available for a cold build. Only the package inputs pass to the next job when no
+  separate link comparison needs the tree. The image is smoke-tested and never released.
 - `release-check`: build as a release and run the release's gate over the images, without
   signing or publishing.
 - `release-build`: sign the images with GPG and publish them, on `main` only, once every
@@ -328,9 +330,20 @@ an empty one and compares the binaries and the cache entries: in the part that f
 when it has the time and 64 GiB of free disk, else in the `thinlto_check` job on a fresh runner.
 The binaries' names have spaces in them (`Zelium Helper (GPU)`), so they go from step to step as
 a file of lines. `thinlto-check` in `build.yml` decides when: `auto` checks until three checks in
-a row passed, then once a week. When anything differs, the slot is reset and the next builds
-link cold. A release links cold unless a comparison in the same run vouches for the restored
-cache: the `gate` job of `build-parts.yml` stops it otherwise.
+a row passed, then once a week for ordinary builds. When anything differs, the slot is reset
+and the next builds link cold. Releases and release checks always compare a restored cache in
+the same run. With `never` they skip the restore and link once from scratch, still using the
+verified compile cache. The `gate` job rejects a restored link without an identical verdict.
+
+### Reproducing a disk image
+
+Run a cached release check and a separate `repro` build on the same commit, architecture,
+runner type and PGO setting. Verify the provenance of each download against its own run and
+commit before comparing. With 7-Zip (`7zz` with HFS+ support) on PATH, run
+`python3 scripts/compare_dmg.py cached/*.dmg clean/*.dmg`. Only equal SHA-256 digests of the
+whole DMGs pass. On a mismatch the script also compares the signed application files, modes
+and symbolic links without mounting either disk. This diagnostic excludes filesystem times
+and other volume metadata. Matching app files alone do not establish a reproducible DMG.
 
 ### Verifying a release
 

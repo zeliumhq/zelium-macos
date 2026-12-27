@@ -291,7 +291,7 @@ class CompositeContractTest(unittest.TestCase):
         self.assertIn('--cwd "$GITHUB_WORKSPACE" -- bash ./.github/scripts/build.sh', prepare)
         for line in ('_ci_step: prepare', '_with_pgo: ${{ inputs.pgo }}',
                      '_runner_environment: ${{ runner.environment }}',
-                     "_use_remoteexec: ${{ inputs.cache != 'off' }}"):
+                     "_use_remoteexec: ${{ inputs.cache != 'off' || contains(inputs.cache-slot, '-repro') }}"):
             self.assertIn(f'\n        {line}\n', prepare)
         self.assertNotIn('GH_TOKEN', prepare)
         self.assertNotIn('ZELIUM_CACHE_', prepare)
@@ -352,8 +352,8 @@ class CompositeContractTest(unittest.TestCase):
         self.assertIn('artifact hash "${RUNNER_TEMP}/zelium-tree-out"', bodies['Hash the build tree'])
         self.assertIn('name: build-cache-${{ env.ARCH }}', bodies['Upload the build tree'])
         script = (ROOT / '.github/scripts/export-tree.sh').read_text()
-        # A release build hands the package job the app alone.
-        self.assertIn('RELEASE_BUILD', script)
+        # Only a completed tree with no external comparison can be trimmed.
+        self.assertIn('if [ "${BUILD_STATUS:-}" = completed ] && [ "${RELINK:-}" = false ]; then', script)
         self.assertIn('--no-mac-metadata', script)
         self.assertIn('COPYFILE_DISABLE=1', script)
 
@@ -450,6 +450,26 @@ class WorkflowTest(unittest.TestCase):
                 self.assertNotIn('ZELIUM_REPO_TOKEN', body)
         self.assertNotIn('matrix.arch', (WORKFLOWS / 'build.yml').read_text())
 
+    def test_offline_reference_and_release_links(self):
+        for arch in ('arm64', 'x64'):
+            body = self.build[f'parts_{arch}']
+            self.assertIn('use-cache: ${{ inputs.cache && !inputs.repro }}', body)
+            self.assertIn('release-build: ${{ inputs.release-build && !inputs.repro }}', body)
+            for line in body.splitlines():
+                if 'secrets.' in line:
+                    self.assertIn('!inputs.repro && secrets.', line)
+            self.assertIn("inputs.repro || ((inputs.release-build || inputs.release-check) &&", body)
+            self.assertIn("inputs.thinlto-check == 'never' || !inputs.cache", body)
+        action = (ACTIONS / 'build/action.yml').read_text()
+        for step in ('Prepare the build tree', 'Build'):
+            self.assertIn("inputs.cache != 'off' || contains(inputs.cache-slot, '-repro')",
+                          dict(action_steps(action))[step])
+        chain = (WORKFLOWS / 'build-parts.yml').read_text()
+        self.assertIn("inputs.repro && '-repro'", chain)
+        gate = jobs(chain)['gate']
+        self.assertIn('thinlto gate --release "$RELEASE"', gate)
+        self.assertNotIn('--allow-earlier-checks', gate)
+
     def test_publish_is_in_the_release_environment_after_both_chains(self):
         publish = self.build['publish']
         self.assertIn('\n    environment: release\n', publish)
@@ -524,7 +544,7 @@ class WorkflowTest(unittest.TestCase):
         if ci is None:
             self.skipTest("zelium's CI package is not checked out (ZELIUM_CI)")
         outcome = subprocess.run(
-            [sys.executable, f'{ci}/zelium_ci', 'chain', '--platform', 'macos',
+            [sys.executable, f'{ci}/zelium_ci', 'chain', '--platform', 'macos', '--jobs', '14',
              '--output', '.github/workflows/build-parts.yml',
              '--pins', '.github/workflows/*.yml', '--pins', '.github/actions/*/action.yml',
              '--check'], cwd=ROOT, capture_output=True, text=True)

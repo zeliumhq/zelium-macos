@@ -13,7 +13,7 @@
 # mtime, written down next to it in nanoseconds, lets import-tree.sh check that the next job
 # unpacked the tree with the same mtimes.
 #
-# A completed release build whose link no later job compares (RELEASE_BUILD=true, RELINK not true,
+# A completed build whose link no later job compares (RELINK not true,
 # BUILD_STATUS=completed) hands on only what the package job reads: the app bundle, the release
 # info, the icon record and args.gn. Written for the bash 3.2 that macOS ships.
 set -euxo pipefail
@@ -36,8 +36,7 @@ python3 -c 'import os, sys; print(os.stat(sys.argv[1], follow_symlinks=False).st
     "$_marker" > "$_marker.mtime"
 
 paths=(build)
-if [ "${RELEASE_BUILD:-}" = true ] && [ "${RELINK:-}" != true ] \
-        && [ "${BUILD_STATUS:-}" = completed ]; then
+if [ "${BUILD_STATUS:-}" = completed ] && [ "${RELINK:-}" = false ]; then
     out=build/src/out/Default
     name="$(sed -n 's/^PRODUCT_FULLNAME=//p' build/src/chrome/app/theme/chromium/BRANDING \
         2>/dev/null | head -n 1)"
