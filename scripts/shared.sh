@@ -381,8 +381,34 @@ EOF
     fi
 }
 
+# Both the warm-up and the build need the same jxl compile command. A second
+# preparation may reuse the tree. Accept only the exact patch in either state.
+jxl_codegen() {
+    local fix="${__zelium_shared_dir}/../patches/jxl-arm64.patch"
+    if [ "$_build_arch" = arm64 ]; then
+        if patch -d "$_src_dir" -p1 -f -F 0 -R --dry-run < "$fix" >/dev/null 2>&1; then
+            return 0
+        fi
+        patch -d "$_src_dir" -p1 -f -F 0 < "$fix" || return
+    fi
+}
+
 gn_gen() {
-    (cd "${_src_dir}" && "${_gn}" gen out/Default --fail-on-unused-args)
+    local flags
+    jxl_codegen || return
+    (cd "${_src_dir}" && "${_gn}" gen out/Default --fail-on-unused-args) || return
+    if [ "$_build_arch" = arm64 ]; then
+        flags="$(cd "$_src_dir" && "$_gn" desc out/Default //third_party/rust/jxl/v0_8:lib rustflags)" || return
+        # rustc takes the last setting. Catch a later config re-enabling LTO.
+        if ! awk '
+            /^-Clinker-plugin-lto(=|$)/ { native = ($0 == "-Clinker-plugin-lto=no") }
+            /^-Clto(=|$)/ { off = ($0 == "-Clto=off") }
+            END { exit !(native && off) }
+        ' <<< "$flags"; then
+            echo "jxl: expected native arm64 code without LTO" >&2
+            return 1
+        fi
+    fi
 }
 
 # The args gn gen took, as GN resolved them: what zelium's macOS build needs whatever the args

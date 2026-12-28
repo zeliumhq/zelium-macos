@@ -712,6 +712,51 @@ class SisoConfigTest(unittest.TestCase):
             outcome = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
             self.assertNotEqual(outcome.returncode, 0)
 
+    def test_jxl_codegen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            crate = src / 'third_party/rust/jxl/v0_8/BUILD.gn'
+            crate.parent.mkdir(parents=True)
+            original = 'cargo_crate("lib") {\n' + ''.join(
+                f'  {kind}_configs -= _configs_to_remove\n  {kind}_configs += _configs_to_add\n'
+                for kind in ('library', 'executable', 'proc_macro')) + '}\n'
+            crate.write_text(original)
+            script = """
+                . "$1/scripts/shared.sh"
+                _build_arch="$2"
+                _src_dir="$PWD"
+                _gn=mock_gn
+                mock_gn() {
+                    if [ "$1" = gen ]; then return 0; fi
+                    [ "$*" = "desc out/Default //third_party/rust/jxl/v0_8:lib rustflags" ] || return 1
+                    cat flags
+                }
+                gn_gen
+            """
+
+            def generate(arch):
+                return subprocess.run(['bash', '-c', script, 'test', ROOT, arch],
+                                      cwd=src, text=True, capture_output=True)
+
+            self.assertEqual(generate('x64').returncode, 0)
+            self.assertEqual(crate.read_text(), original)
+            flags = src / 'flags'
+            flags.write_text('-Clinker-plugin-lto=yes\n-Clinker-plugin-lto=no\n-Clto=off\n')
+            for _ in range(2):
+                result = generate('arm64')
+                self.assertEqual(result.returncode, 0, result.stderr)
+            patched = crate.read_text()
+            self.assertEqual(patched.count('library_configs += [ ":zelium_jxl_codegen" ]'), 1)
+            self.assertIn('current_toolchain == default_toolchain', patched)
+            self.assertIn('!is_cfi && !use_cfi_icall', patched)
+            for flag in ('-Clinker-plugin-lto=no', '-Zsplit-lto-unit=no', '-Cembed-bitcode=no', '-Clto=off'):
+                self.assertIn(f'"{flag}"', patched)
+            flags.write_text(flags.read_text() + '-Clinker-plugin-lto=yes\n')
+            self.assertIn('expected native', generate('arm64').stderr)
+            crate.write_text(original.replace('library_configs', 'other_configs'))
+            flags.write_text('-Clinker-plugin-lto=no\n-Clto=off\n')
+            self.assertNotEqual(generate('arm64').returncode, 0)
+
     def test_gn_args_are_checked_after_gn_gen(self):
         text = (ROOT / 'scripts/shared.sh').read_text()
         for want in ('use_clang_modules = false', 'enable_dsyms = false', 'symbol_level = 0',

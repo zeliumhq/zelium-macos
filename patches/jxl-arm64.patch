@@ -1,0 +1,26 @@
+--- a/third_party/rust/jxl/v0_8/BUILD.gn
++++ b/third_party/rust/jxl/v0_8/BUILD.gn
+@@ -220,7 +220,23 @@
+   library_configs -= _configs_to_remove
+   library_configs += _configs_to_add
++  library_configs += [ ":zelium_jxl_codegen" ]
+   executable_configs -= _configs_to_remove
+   executable_configs += _configs_to_add
+   proc_macro_configs -= _configs_to_remove
+   proc_macro_configs += _configs_to_add
+ }
++
++# Apply last so the compiler configs' plugin LTO flags cannot win.
++config("zelium_jxl_codegen") {
++  if (is_mac && current_cpu == "arm64" && current_toolchain == default_toolchain) {
++    import("//build/config/sanitizers/sanitizers.gni")
++    assert(!is_cfi && !use_cfi_icall,
++           "Review native jxl codegen before enabling CFI")
++    rustflags = [
++      "-Clinker-plugin-lto=no",
++      "-Zsplit-lto-unit=no",
++      "-Cembed-bitcode=no",
++      "-Clto=off",
++    ]
++  }
++}

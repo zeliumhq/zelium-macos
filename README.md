@@ -324,6 +324,12 @@ gh attestation verify thinlto.tar.zst --repo zeliumhq/zelium-macos \
     --source-ref refs/heads/main --deny-self-hosted-runners
 ```
 
+On macOS arm64, rustc emits native code for the JPEG XL decoder (`jxl` 0.8). Two links
+produced different instructions in `decode_modular_subbitstream` under the same ThinLTO
+key. The [build patch](patches/jxl-arm64.patch) keeps just this crate out of linker LTO
+in both the warm-up and the build. The decoder stays enabled and the full framework
+is still compared. Recheck this exception when updating the crate or toolchain.
+
 Chromium warns that the cache can make a build non-deterministic (`thin_lto_enable_cache` in
 `build/config/compiler/BUILD.gn`). So a build that linked with a restored cache links again with
 an empty one and compares the binaries and the cache entries: in the part that finished the build
