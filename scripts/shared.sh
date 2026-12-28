@@ -381,23 +381,21 @@ EOF
     fi
 }
 
-# Preparation can reuse a tree. Accept a patch only if it applies exactly
-# or its exact reverse applies to the already patched sources.
-apply_build_patch() {
-    local fix="${__zelium_shared_dir}/../patches/$1.patch"
-    if patch -d "$_src_dir" -p1 -f -F 0 -R --dry-run < "$fix" >/dev/null 2>&1; then
-        return 0
+# Both the warm-up and the build need the same jxl compile command. A second
+# preparation may reuse the tree. Accept only the exact patch in either state.
+jxl_codegen() {
+    local fix="${__zelium_shared_dir}/../patches/jxl-arm64.patch"
+    if [ "$_build_arch" = arm64 ]; then
+        if patch -d "$_src_dir" -p1 -f -F 0 -R --dry-run < "$fix" >/dev/null 2>&1; then
+            return 0
+        fi
+        patch -d "$_src_dir" -p1 -f -F 0 < "$fix" || return
     fi
-    patch -d "$_src_dir" -p1 -f -F 0 < "$fix"
 }
 
 gn_gen() {
     local flags
-    # Keep the warm-up and the build on the same graph.
-    apply_build_patch v8-generated-headers || return
-    if [ "$_build_arch" = arm64 ]; then
-        apply_build_patch jxl-arm64 || return
-    fi
+    jxl_codegen || return
     (cd "${_src_dir}" && "${_gn}" gen out/Default --fail-on-unused-args) || return
     if [ "$_build_arch" = arm64 ]; then
         flags="$(cd "$_src_dir" && "$_gn" desc out/Default //third_party/rust/jxl/v0_8:lib rustflags)" || return

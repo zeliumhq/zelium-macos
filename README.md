@@ -273,11 +273,13 @@ modules stay off, since the cache's keys are made without them.
   credentials. Each architecture and profile has its own manifest slot: `mac-arm64-official`,
   `mac-x64-official`, and `-nopgo` for builds without PGO.
 
-When V8 uses checked-in generated headers, the [macOS build](patches/v8-generated-headers.patch)
+When V8 uses checked-in generated headers, the [shared patch][v8-headers]
 waits for V8 to compare them with the generated copies before compiling their consumers.
 Siso can see includes in both branches of a preprocessor conditional. Without this ordering,
 a header appearing during the scan can change the cache key even when clang uses only the
-checked-in copy. The warm-up uses the same ordering for the host and target toolchains.
+checked-in copy. The full warm-up uses the same ordering for the host and target toolchains.
+
+[v8-headers]: https://github.com/zeliumhq/zelium/blob/main/patches/zelium/v8-generated-headers.patch
 
 ### Revoking cache files
 
