@@ -712,9 +712,56 @@ class SisoConfigTest(unittest.TestCase):
             outcome = subprocess.run(['bash', '-c', script], capture_output=True, text=True)
             self.assertNotEqual(outcome.returncode, 0)
 
+    @staticmethod
+    def v8_tree(src):
+        v8 = src / 'v8/BUILD.gn'
+        v8.parent.mkdir()
+        headers = textwrap.dedent("""\
+            group("generated_headers") {
+              if (v8_use_checked_in_generated_headers) {
+                public_deps = [ ":checked_in_generated_headers" ]
+              } else {
+                public_deps = [
+                  ":generate_bytecode_builtins_list",
+                  ":run_torque",
+                ]
+              }
+            }
+            """)
+        v8.write_text(headers)
+        return v8, headers
+
+    def test_v8_header_check_precedes_compilation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)
+            v8, headers = self.v8_tree(src)
+            script = """
+                . "$1/scripts/shared.sh"
+                _build_arch=x64
+                _src_dir="$PWD"
+                _gn=mock_gn
+                mock_gn() { grep -q ':verify_checked_in_generated_headers' v8/BUILD.gn; }
+                gn_gen
+            """
+
+            def generate():
+                return subprocess.run(['bash', '-c', script, 'test', ROOT], cwd=src,
+                                      text=True, capture_output=True)
+
+            for _ in range(2):
+                result = generate()
+                self.assertEqual(result.returncode, 0, result.stderr)
+            checked, fallback = v8.read_text().split('  } else {')
+            self.assertEqual(checked.count('deps = [ ":verify_checked_in_generated_headers" ]'), 1)
+            self.assertIn('public_deps = [ ":checked_in_generated_headers" ]', checked)
+            self.assertEqual(fallback, headers.split('  } else {')[1])
+            v8.write_text(headers.replace('":checked_in_generated_headers"', '":other"'))
+            self.assertNotEqual(generate().returncode, 0)
+
     def test_jxl_codegen(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp)
+            self.v8_tree(src)
             crate = src / 'third_party/rust/jxl/v0_8/BUILD.gn'
             crate.parent.mkdir(parents=True)
             original = 'cargo_crate("lib") {\n' + ''.join(

@@ -1,0 +1,12 @@
+--- a/v8/BUILD.gn
++++ b/v8/BUILD.gn
+@@ -2997,5 +2997,9 @@
+   if (v8_use_checked_in_generated_headers) {
+     public_deps = [ ":checked_in_generated_headers" ]
++    # Siso scans both arms of conditional includes. Wait for the generated
++    # copies too, so the input set cannot depend on generator timing.
++    # Keep the checked-in copies and V8's comparison in each toolchain.
++    deps = [ ":verify_checked_in_generated_headers" ]
+   } else {
+     public_deps = [
+       ":generate_bytecode_builtins_list",
