@@ -668,7 +668,68 @@ class ReleaseEnvTest(unittest.TestCase):
                     self.assertEqual(self.read(bad, bash).returncode, 3)
 
 
+class DomainSubstitutionTest(unittest.TestCase):
+    def test_disjoint_lists_and_stamp_only_after_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp) / 'source tree'
+            tree.mkdir()
+            (tree / 'first').write_text('data')
+            os.link(tree / 'first', tree / 'alias')
+            (tree / 'second').write_text('other')
+            listing = Path(tmp) / 'domain_substitution.list'
+            listing.write_text('first\nsecond\nalias\nfirst\nmissing\n')
+            tool = Path(tmp) / 'utils/domain_substitution.py'
+            tool.parent.mkdir()
+            tool.write_text(textwrap.dedent("""
+                import sys
+                from pathlib import Path
+                command, regex, rules, files, batch, src = sys.argv[1:]
+                assert (command, regex, files) == ('apply', '-r', '-f')
+                assert Path(rules) == Path(src).parent / 'domain_regex.list'
+                names = Path(batch).read_text().splitlines()
+                if 'second' in names and not (Path(src) / 'ready').exists():
+                    sys.exit(1)
+                (Path(src) / ('batch-' + Path(batch).name)).write_text(','.join(names))
+            """))
+            cmd = [bash32() or 'bash', '-ec', '. scripts/shared.sh; apply_domsub']
+            env = dict(os.environ, _main_repo=tmp, _src_dir=str(tree))
+            failed = subprocess.run(cmd, cwd=ROOT, env=env, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
+            stamp = tree / '.domsub.stamp'
+            self.assertFalse(stamp.exists())
+            (tree / 'ready').touch()
+            subprocess.run(cmd, cwd=ROOT, env=env, check=True)
+            self.assertTrue(stamp.exists())
+            self.assertCountEqual([p.read_text() for p in tree.glob('batch-*')],
+                                  ['first,alias,first', 'second', 'missing'])
+
+
 class SisoConfigTest(unittest.TestCase):
+    def test_limit_only_cached_builds_unless_overridden(self):
+        script = """
+            set -eu
+            . scripts/shared.sh
+            setup_paths
+            zelium_ci() { echo -project=; }
+            siso_cache_flags >/dev/null
+            bash -c 'echo "${SISO_LIMITS:-}"'
+        """
+        for step, mode, override, expected in (
+                ('build', 'read', '', 'step=48'),
+                ('build', 'write', '', 'step=48'),
+                ('build', 'read', 'step=64', 'step=64'),
+                ('build', 'off', '', ''),
+                ('build-warm', 'write', '', ''),
+                ('relink', 'read', '', '')):
+            with self.subTest(step=step, mode=mode, override=override):
+                env = dict(os.environ, _ci_step=step, _reapi=mode)
+                env.pop('SISO_LIMITS', None)
+                if override:
+                    env['SISO_LIMITS'] = override
+                result = subprocess.run([bash32() or 'bash', '-c', script], cwd=ROOT, env=env,
+                                        capture_output=True, text=True, check=True)
+                self.assertEqual(result.stdout.strip(), expected)
+
     def test_rewrapper_cfg_names_no_remote_wrapper_or_linux_clang(self):
         # write_siso_config in a stand-in tree whose configure_siso.py records its arguments.
         with tempfile.TemporaryDirectory() as tmp:

@@ -204,10 +204,7 @@ zelium_patches() {
 
 apply_domsub() {
     if [ ! -f "${_src_dir}/.domsub.stamp" ]; then
-        python3 "${_main_repo}/utils/domain_substitution.py" apply \
-            -r "${_main_repo}/domain_regex.list" \
-            -f "${_main_repo}/domain_substitution.list" \
-            "${_src_dir}" || return
+        python3 "${__zelium_shared_dir}/domsub.py" "${_main_repo}" "${_src_dir}" || return
         touch "${_src_dir}/.domsub.stamp"
     fi
 }
@@ -589,7 +586,14 @@ siso_cache_flags() {
     local address=()
 
     case "$mode" in
-        read|write) address=(--address "${_reapi_address:-}") ;;
+        read|write)
+            address=(--address "${_reapi_address:-}")
+            # A cache hit still waits for verified downloads. Bound the number of steps
+            # sharing the connection and competing with local compiles for memory.
+            if [ "${_ci_step:-}" = build ] && [ -z "${SISO_LIMITS:-}" ]; then
+                export SISO_LIMITS=step=48
+            fi
+            ;;
         *) mode=off ;;
     esac
     flags="$(zelium_ci siso-flags --platform macos --mode "$mode" ${address[@]+"${address[@]}"} \
