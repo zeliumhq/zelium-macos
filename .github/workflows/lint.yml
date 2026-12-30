@@ -80,6 +80,12 @@ jobs:
           /bin/bash --version | head -n 1
           python3 -m unittest discover -s tests -p 'test_*.py' -v
 
+      - name: Reproduce and mount a signed test image
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          bash scripts/build-dmgr.sh "$RUNNER_TEMP/writer"
+          DMGR="$RUNNER_TEMP/writer/dmgr" python3 -m unittest discover -s tests -p test_make_dmg.py -v
+
   actionlint:
     name: actionlint
     runs-on: ubuntu-latest

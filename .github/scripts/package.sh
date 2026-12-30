@@ -48,27 +48,11 @@ python3 scripts/mac_icons.py check-app --app "$app" --record build/mac-icons.txt
 codesign --force --deep --sign - "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
 
-stage="$(mktemp -d "${RUNNER_TEMP:-/tmp}/zelium-dmg.XXXXXX")"
-trap 'rm -rf "$stage"' EXIT
-ditto "$app" "${stage}/Zelium.app"
-ln -s /Applications "${stage}/Applications"
-codesign --verify --deep --strict "${stage}/Zelium.app"
-
 mkdir -p "$out_dir"
 dmg="${out_dir}/${dmg_name}"
-# hdiutil fails now and then on a busy runner ("Resource busy"); a minute later it goes through.
-for attempt in 1 2 3; do
-    rm -f "$dmg"
-    if hdiutil create -volname Zelium -srcfolder "$stage" -fs HFS+ -format ULMO -ov "$dmg"; then
-        break
-    fi
-    if [ "$attempt" -eq 3 ]; then
-        echo "::error::hdiutil could not create ${dmg_name}"
-        exit 1
-    fi
-    echo "::warning::hdiutil create failed (attempt ${attempt} of 3); trying again in a minute"
-    sleep 60
-done
-hdiutil verify "$dmg"
+work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/zelium-dmg.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+bash scripts/build-dmgr.sh "$work/writer"
+python3 scripts/make_dmg.py "$work/writer/dmgr" "$app" "$dmg"
 ls -l "$dmg"
 echo "tag=${tag}"

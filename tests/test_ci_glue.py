@@ -374,8 +374,8 @@ class CompositeContractTest(unittest.TestCase):
         self.assertIn('echo "version=${tag}"', package)
         script = (ROOT / '.github/scripts/package.sh').read_text()
         for needle in ('codesign --force --deep --sign - "$app"',
-                       'codesign --verify --deep --strict', 'ln -s /Applications',
-                       'hdiutil create -volname Zelium', 'hdiutil verify',
+                       'codesign --verify --deep --strict', 'bash scripts/build-dmgr.sh',
+                       'python3 scripts/make_dmg.py "$work/writer/dmgr" "$app" "$dmg"',
                        'scripts/mac_app.py check', 'scripts/mac_icons.py check-app',
                        'dmg_name="zelium_${tag}_${ARCH}-macos.dmg"',
                        'release tag --platform macos'):

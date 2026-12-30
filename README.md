@@ -84,7 +84,7 @@ image over the old app.
 A release is tagged `<Helium version>-<first 8 hex digits of the zelium commit>`, e.g.
 `0.23.4.1-1ba74191` (zelium's `release tag --platform macos`), and its images are
 `zelium_<tag>_<arch>-macos.dmg`. Each image holds Zelium.app and a link to `/Applications`, on a
-volume named Zelium (`hdiutil`, LZMA-compressed). Before the image is made, `scripts/mac_app.py`
+volume named Zelium (HFS+, LZMA-compressed). Before the image is made, `scripts/mac_app.py`
 checks the app: its name and executable Zelium, a bundle id that is not Helium's, Helium's or
 Chromium's version, the architecture of its executable, no Sparkle, and no symbolic link that
 points out of the bundle or at an absolute path.
@@ -350,6 +350,16 @@ the same run. With `never` they skip the restore and link once from scratch, sti
 verified compile cache. The `gate` job rejects a restored link without an identical verdict.
 
 ### Reproducing a disk image
+
+Packaging needs Rust 1.89 or newer. `scripts/build-dmgr.sh` builds
+[dmgr 0.1.1](https://crates.io/crates/dmgr-cli/0.1.1) from a SHA-256-pinned source archive
+with its locked dependencies. `scripts/make_dmg.py` fixes the image timestamps at the Unix
+epoch, sets ownership to 99:99 and omits host extended attributes. The relative input path
+is derived from the app manifest so the volume identifiers depend on the signed payload,
+not the temporary directory. The package job verifies the image with `hdiutil`, mounts it
+read-only, compares the files, modes and link targets to the original and checks the app
+signature again. A manual run of Lint and test packages a small signed app twice on macOS
+and requires byte-for-byte identical images.
 
 Run a cached release check and a separate `repro` build on the same commit, architecture,
 runner type and PGO setting. Verify the provenance of each download against its own run and
