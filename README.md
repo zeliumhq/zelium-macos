@@ -196,6 +196,17 @@ Settings:
 
 ## Runners
 
+On hosted runners the compile and link run at a lower scheduling priority than the runner.
+The build and both link comparison paths log memory, swap and disk once a minute.
+
+For single-architecture checks of the pinned sources on main, `recover.yml` can retry
+failed jobs up to three times. It requires a runner disconnect during a build part or
+the separate ThinLTO comparison. A missing verdict caused by that disconnect is retried
+with the link. A mismatch, a build error or a cancellation stops the chain. Publishing
+runs are excluded. The recovery job reads job metadata and annotations only and uses the
+default branch's scripts. A retry still verifies the previous part's tree and must pass
+the same release gate.
+
 On 2026-12-21 the `macos-26-intel` runner (image `macos26` 20261215.0952.1, macOS 26.7.3) had
 4 CPUs, 14 GiB of memory and 132 GiB of free disk. `scripts/mac-env.sh disk` turns Spotlight
 off and deletes the simulators first (some 90 GiB in 15 s); the other Xcodes and the Android SDK

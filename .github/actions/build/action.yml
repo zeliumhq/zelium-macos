@@ -502,6 +502,9 @@ runs:
         _task_deadline=$((${ZELIUM_JOB_STARTED_AT:-$(date +%s)} + 340 * 60))
         _relink_targets_file="${RUNNER_TEMP}/zelium-relink-targets.txt"
         export _task_deadline _relink_targets_file
+        bash ./.github/scripts/memwatch.sh 60 &
+        memwatch=$!
+        trap 'kill "$memwatch" 2>/dev/null || true' EXIT
         python3 "$ZELIUM_CI/zelium_ci" cache run --platform macos --mode off \
           --cwd "$GITHUB_WORKSPACE" -- bash ./.github/scripts/build.sh
 

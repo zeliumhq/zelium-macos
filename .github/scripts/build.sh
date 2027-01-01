@@ -91,12 +91,17 @@ thinlto_before_build() {
 __autoninja() {
     local timeout_s="$1"
     shift
+    # Prefer the runner's control traffic over busy compiler and linker processes.
+    local command=(python3 third_party/depot_tools/autoninja.py -C out/Default)
+    if [ "${_runner_environment:-}" = github-hosted ]; then
+        command=(nice -n 5 "${command[@]}")
+    fi
     if [ "$timeout_s" -gt 0 ]; then
         "${_timeout[@]}" -k 300 -s INT "$timeout_s" \
-            python3 third_party/depot_tools/autoninja.py -C out/Default \
+            "${command[@]}" \
             ${_siso_flags[@]+"${_siso_flags[@]}"} "$@"
     else
-        python3 third_party/depot_tools/autoninja.py -C out/Default \
+        "${command[@]}" \
             ${_siso_flags[@]+"${_siso_flags[@]}"} "$@"
     fi
 }

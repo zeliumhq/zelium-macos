@@ -1,4 +1,8 @@
 name: Build macOS release
+# Only a single, pinned, non-publishing build can opt into runner recovery.
+run-name: >-
+  ${{ github.ref == 'refs/heads/main' && !inputs.release-build && inputs.zelium-ref == ''
+      && inputs.arch != 'both' && format('Check macOS {0}', inputs.arch) || 'Build macOS release' }}
 
 on:
   workflow_dispatch:

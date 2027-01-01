@@ -1,0 +1,39 @@
+name: Recover a disconnected macOS build
+
+on:
+  workflow_run:
+    workflows: [Build macOS release]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  retry:
+    if: >-
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'failure' &&
+      github.event.workflow_run.run_attempt < 4 &&
+      (github.event.workflow_run.display_title == 'Check macOS arm64' ||
+       github.event.workflow_run.display_title == 'Check macOS x64')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency: recover-mac-${{ github.event.workflow_run.id }}
+    permissions:
+      contents: read
+      checks: read
+      actions: write
+    steps:
+      # Only the supervisor from the default branch. Never fetch the build's code or artifacts.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Retry failed jobs after a runner disconnect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 -I scripts/recover_macos.py
